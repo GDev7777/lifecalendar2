@@ -11,7 +11,7 @@ function cellColor(index: number, current: number) {
 
 function DaysLife({ stats, variant }: { stats: LifeStats; variant: string }) {
   const pct = Math.max(0, Math.min(100, (stats.daysLeft / stats.totalDaysInLife) * 100));
-  const n = stats.daysLeft.toLocaleString();
+  const n = stats.daysLeft.toLocaleString("en-US");
 
   if (variant === "big") {
     return (
@@ -93,9 +93,10 @@ function DaysLife({ stats, variant }: { stats: LifeStats; variant: string }) {
 
 function LifeGrid({ stats, variant }: { stats: LifeStats; variant: string }) {
   const { age } = stats;
+  const years = Math.max(1, Math.round(stats.life));
 
   if (variant === "dots") {
-    const total = 80;
+    const total = years;
     const cols = 10;
     const size = 28;
     const gap = 14;
@@ -128,7 +129,7 @@ function LifeGrid({ stats, variant }: { stats: LifeStats; variant: string }) {
   }
 
   if (variant === "bars") {
-    const total = 40;
+    const total = Math.ceil(years / 2);
     const cols = 10;
     const bw = 40;
     const bh = 18;
@@ -157,7 +158,7 @@ function LifeGrid({ stats, variant }: { stats: LifeStats; variant: string }) {
     );
   }
 
-  const totalCells = 40;
+  const totalCells = Math.ceil(years / 2);
   const cols = 10;
   const size = 48;
   const gap = 16;
@@ -186,7 +187,7 @@ function LifeGrid({ stats, variant }: { stats: LifeStats; variant: string }) {
 }
 
 function DaysYear({ stats, variant }: { stats: LifeStats; variant: string }) {
-  const n = stats.daysLeftThisYear.toLocaleString();
+  const n = stats.daysLeftThisYear.toLocaleString("en-US");
   if (variant === "big") {
     return (
       <div style={{ display: "flex", flexDirection: "column" }}>
@@ -222,7 +223,7 @@ function YearGrid({ stats, variant }: { stats: LifeStats; variant: string }) {
       cursor += len;
       const done = Math.max(0, Math.min(len, stats.currentOngoingDayIndex - start));
       const pct = (done / len) * 100;
-      const currentMonth = i === Math.min(11, Math.floor(stats.currentOngoingDayIndex / 30.5));
+      const currentMonth = stats.currentOngoingDayIndex >= start && stats.currentOngoingDayIndex < start + len;
       return (
         <div key={i} style={{ display: "flex", width: 72, height: 14, backgroundColor: theme.dim, borderRadius: 7, overflow: "hidden" }}>
           <div
@@ -277,7 +278,7 @@ function YearGrid({ stats, variant }: { stats: LifeStats; variant: string }) {
 }
 
 function DaysWeek({ stats, variant }: { stats: LifeStats; variant: string }) {
-  const n = stats.daysLeftThisWeek.toLocaleString();
+  const n = stats.daysLeftThisWeek.toLocaleString("en-US");
   if (variant === "big") {
     return (
       <div style={{ display: "flex", flexDirection: "column" }}>

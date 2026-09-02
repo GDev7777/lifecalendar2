@@ -3,18 +3,27 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   clamp,
+  CLOUD_STORAGE_KEY,
   DEFAULT_CONFIG,
   DEMO_BACKGROUNDS,
   GRID_STEP,
+  isBlobUrl,
+  isCloudId,
+  isCloudKey,
   normalizeConfig,
   SCREEN_PRESETS,
   SNAP_STORAGE_KEY,
   STORAGE_KEY,
+  TZ_PRESETS,
+  UPLOAD_KEY_STORAGE_KEY,
   WIDGET_CATALOG,
   WIDGET_CATEGORIES,
+  decodeConfig,
   defaultVariant,
+  formatTz,
+  num,
   snapFromCenter,
-  wallpaperUrl,
+  type CloudRef,
   type EditorLayer,
   type GlassLayer,
   type PlacedWidget,
@@ -22,8 +31,9 @@ import {
   type WidgetId,
 } from "@/lib/config";
 import { compressImage } from "@/lib/compress-image";
-import { computeLifeStats, type LifeStats } from "@/lib/time";
+import { computeLifeStats, isBirthday, type LifeStats } from "@/lib/time";
 import { WidgetBody } from "@/lib/widgets";
+import LinksPanel from "./LinksPanel";
 
 type AlignMode = "left" | "center" | "right" | "top" | "middle" | "bottom";
 type ResizeCorner = "nw" | "ne" | "sw" | "se";
@@ -39,8 +49,13 @@ type DragState =
   | { kind: "glass-resize"; corner: ResizeCorner; start: GlassLayer; pointerX: number; pointerY: number }
   | { kind: "bg"; startX: number; startY: number; bgX: number; bgY: number };
 
+type PendingImport = { config: WallpaperConfig; cloud: CloudRef | null };
+
+type ApiJson = { id?: unknown; editKey?: unknown; url?: unknown; config?: unknown; error?: unknown };
+
 const DUMMY_STATS: LifeStats = {
   age: 25,
+  life: 80,
   daysLived: 9000,
   daysLeft: 20000,
   totalDaysInLife: 80 * 365.25,
@@ -50,10 +65,6 @@ const DUMMY_STATS: LifeStats = {
   daysLeftThisWeek: 3,
   weekDayIndex: 3,
 };
-
-function isBirthday(value: string): boolean {
-  return /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(new Date(value).getTime());
-}
 
 function widgetLabel(id: WidgetId): string {
   return WIDGET_CATALOG.find((item) => item.id === id)?.label ?? id;
@@ -67,49 +78,190 @@ function pct(event: React.PointerEvent, phone: HTMLDivElement) {
   };
 }
 
+function readStorage(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function writeStorage(key: string, value: string | null) {
+  try {
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+  } catch {
+    /* storage unavailable */
+  }
+}
+
+function parseCloudRef(raw: string | null): CloudRef | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<CloudRef> | null;
+    const id = parsed?.id;
+    const editKey = parsed?.editKey;
+    return isCloudId(id) && isCloudKey(editKey) ? { id, editKey } : null;
+  } catch {
+    return null;
+  }
+}
+
+function nearestTz(minutes: number): number {
+  return TZ_PRESETS.reduce(
+    (best, tz) => (Math.abs(tz - minutes) < Math.abs(best - minutes) ? tz : best),
+    TZ_PRESETS[0],
+  );
+}
+
+async function readJson(res: Response): Promise<ApiJson> {
+  try {
+    const data: unknown = await res.json();
+    return data && typeof data === "object" ? (data as ApiJson) : {};
+  } catch {
+    return {};
+  }
+}
+
+function errorText(data: ApiJson, fallback: string): string {
+  return typeof data.error === "string" && data.error ? data.error : fallback;
+}
+
 export default function Editor() {
   const [config, setConfig] = useState<WallpaperConfig>(DEFAULT_CONFIG);
   const [ready, setReady] = useState(false);
+  const [pending, setPending] = useState<PendingImport | null>(null);
+  const [importNote, setImportNote] = useState("");
+  const [cloud, setCloud] = useState<CloudRef | null>(null);
+  const [uploadKey, setUploadKey] = useState("");
+  const [cloudBusy, setCloudBusy] = useState(false);
+  const [cloudNote, setCloudNote] = useState("");
   const [selectedIds, setSelectedIds] = useState<WidgetId[]>([]);
   const [layer, setLayer] = useState<EditorLayer>("text");
-  const [localBg, setLocalBg] = useState("");
   const [bgNote, setBgNote] = useState("");
   const [bgBusy, setBgBusy] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const [bgVersion, setBgVersion] = useState(0);
   const [origin, setOrigin] = useState("");
   const [snap, setSnap] = useState(false);
   const phoneRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<DragState | null>(null);
+  const configRef = useRef(config);
 
   useEffect(() => {
-    try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (raw) setConfig(normalizeConfig(JSON.parse(raw) as Partial<WallpaperConfig>));
-    } catch {
-      /* keep defaults */
+    configRef.current = config;
+  }, [config]);
+
+  useEffect(() => {
+    let cancelled = false;
+    let stored: WallpaperConfig | null = null;
+    const raw = readStorage(STORAGE_KEY);
+    if (raw) {
+      try {
+        stored = normalizeConfig(JSON.parse(raw) as Partial<WallpaperConfig>);
+      } catch {
+        stored = null;
+      }
     }
-    setSnap(localStorage.getItem(SNAP_STORAGE_KEY) === "1");
+    if (stored) setConfig(stored);
+    setCloud(parseCloudRef(readStorage(CLOUD_STORAGE_KEY)));
+    setUploadKey(readStorage(UPLOAD_KEY_STORAGE_KEY) ?? "");
+    setSnap(readStorage(SNAP_STORAGE_KEY) === "1");
     setOrigin(window.location.origin);
+
+    const receive = (incoming: WallpaperConfig, ref: CloudRef | null) => {
+      if (stored) {
+        setPending({ config: incoming, cloud: ref });
+        return;
+      }
+      setConfig(incoming);
+      if (ref) setCloud(ref);
+    };
+
+    const params = new URLSearchParams(window.location.search);
+    const u = params.get("u");
+    const k = params.get("k");
+    const c = params.get("c");
+
+    if (isCloudId(u) && isCloudKey(k)) {
+      const ref: CloudRef = { id: u, editKey: k };
+      fetch(`/api/config?u=${encodeURIComponent(u)}&k=${encodeURIComponent(k)}`)
+        .then(async (res) => {
+          const data = await readJson(res);
+          if (!res.ok) throw new Error(errorText(data, `Could not load this link (${res.status})`));
+          const incoming = normalizeConfig(data.config as Partial<WallpaperConfig>);
+          if (!incoming.birthday) throw new Error("This link has no birthday set");
+          return incoming;
+        })
+        .then((incoming) => {
+          if (!cancelled) receive(incoming, ref);
+        })
+        .catch((err: unknown) => {
+          if (!cancelled) setImportNote(err instanceof Error ? err.message : "Could not load this link");
+        })
+        .finally(() => {
+          if (!cancelled) setReady(true);
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    if (u !== null || k !== null) {
+      setImportNote("This edit link is incomplete or invalid.");
+    }
+
+    if (c) {
+      const incoming = decodeConfig(c);
+      if (incoming) receive(incoming, null);
+      else setImportNote("This link's layout could not be read.");
+    }
     setReady(true);
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {
     if (!ready) return;
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(config));
+    writeStorage(STORAGE_KEY, JSON.stringify(config));
   }, [config, ready]);
 
   useEffect(() => {
     if (!ready) return;
-    localStorage.setItem(SNAP_STORAGE_KEY, snap ? "1" : "0");
+    writeStorage(SNAP_STORAGE_KEY, snap ? "1" : "0");
   }, [ready, snap]);
 
+  useEffect(() => {
+    if (!ready) return;
+    writeStorage(CLOUD_STORAGE_KEY, cloud ? JSON.stringify(cloud) : null);
+  }, [cloud, ready]);
+
+  useEffect(() => {
+    if (!ready) return;
+    writeStorage(UPLOAD_KEY_STORAGE_KEY, uploadKey || null);
+  }, [uploadKey, ready]);
+
   const stats = useMemo(
-    () => (isBirthday(config.birthday) ? computeLifeStats(config.birthday, config.life) : DUMMY_STATS),
-    [config.birthday, config.life],
+    () =>
+      isBirthday(config.birthday)
+        ? computeLifeStats(config.birthday, config.life, Date.now(), config.tz)
+        : DUMMY_STATS,
+    [config.birthday, config.life, config.tz],
+  );
+
+  const today = useMemo(() => {
+    const d = new Date();
+    const mm = String(d.getMonth() + 1).padStart(2, "0");
+    const dd = String(d.getDate()).padStart(2, "0");
+    return `${d.getFullYear()}-${mm}-${dd}`;
+  }, []);
+
+  const tzOptions = useMemo(
+    () => (TZ_PRESETS.includes(config.tz) ? TZ_PRESETS : [...TZ_PRESETS, config.tz].sort((a, b) => a - b)),
+    [config.tz],
   );
 
   const enabled = useMemo(() => new Set(config.widgets.map((w) => w.id)), [config.widgets]);
-  const previewBg = config.bg.startsWith("/demo/") ? config.bg : config.bg || localBg;
 
   const update = useCallback((patch: Partial<WallpaperConfig>) => {
     setConfig((prev) => ({ ...prev, ...patch }));
@@ -117,27 +269,87 @@ export default function Editor() {
 
   const maybeSnap = (n: number, max: number) => (snap ? snapFromCenter(n, max) : clamp(n, 0, max));
 
-  const toggleWidget = (id: WidgetId, on: boolean) => {
-    setConfig((prev) => {
-      if (on) {
-        if (prev.widgets.some((w) => w.id === id)) return prev;
-        const z = Math.max(0, ...prev.widgets.map((w) => w.z)) + 1;
-        return {
-          ...prev,
-          widgets: [
-            ...prev.widgets,
-            {
-              id,
-              variant: defaultVariant(id),
-              x: maybeSnap(20, 90),
-              y: maybeSnap(40, 90),
-              z,
-            },
-          ],
-        };
+  const loadPending = () => {
+    if (!pending) return;
+    setConfig(pending.config);
+    if (pending.cloud) setCloud(pending.cloud);
+    setSelectedIds([]);
+    setPending(null);
+  };
+
+  const saveConfig = useCallback(
+    async (next: WallpaperConfig, ref: CloudRef | null): Promise<CloudRef | null> => {
+      if (!isBirthday(next.birthday)) {
+        setCloudNote("Set a birthday first");
+        return null;
       }
-      setSelectedIds((ids) => ids.filter((item) => item !== id));
-      return { ...prev, widgets: prev.widgets.filter((w) => w.id !== id) };
+      if (!uploadKey) {
+        setCloudNote("Enter the upload key first.");
+        return null;
+      }
+      setCloudBusy(true);
+      setCloudNote("");
+      try {
+        const res = await fetch("/api/config", {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-upload-key": uploadKey },
+          body: JSON.stringify(ref ? { config: next, id: ref.id, editKey: ref.editKey } : { config: next }),
+        });
+        const data = await readJson(res);
+        if (!res.ok) {
+          setCloudNote(errorText(data, `Save failed (${res.status})`));
+          return null;
+        }
+        if (ref) {
+          setCloudNote("Saved to cloud.");
+          return ref;
+        }
+        if (!isCloudId(data.id) || !isCloudKey(data.editKey)) {
+          setCloudNote("Unexpected response from the server.");
+          return null;
+        }
+        const created: CloudRef = { id: data.id, editKey: data.editKey };
+        setCloud(created);
+        setCloudNote("Saved to cloud. Keep the edit link somewhere safe.");
+        return created;
+      } catch {
+        setCloudNote("Could not reach the server.");
+        return null;
+      } finally {
+        setCloudBusy(false);
+      }
+    },
+    [uploadKey],
+  );
+
+  const saveToCloud = () => saveConfig(config, cloud);
+
+  const forgetCloud = () => {
+    if (!cloud) return;
+    if (!window.confirm("Forget the cloud layout on this device? The wallpaper link keeps working; you will need the edit link to change it again.")) return;
+    setCloud(null);
+    setCloudNote("");
+  };
+
+  const toggleWidget = (id: WidgetId, on: boolean) => {
+    if (!on) setSelectedIds((ids) => ids.filter((item) => item !== id));
+    setConfig((prev) => {
+      if (!on) return { ...prev, widgets: prev.widgets.filter((w) => w.id !== id) };
+      if (prev.widgets.some((w) => w.id === id)) return prev;
+      const z = Math.max(0, ...prev.widgets.map((w) => w.z)) + 1;
+      return {
+        ...prev,
+        widgets: [
+          ...prev.widgets,
+          {
+            id,
+            variant: defaultVariant(id),
+            x: maybeSnap(20, 90),
+            y: maybeSnap(40, 90),
+            z,
+          },
+        ],
+      };
     });
   };
 
@@ -170,7 +382,7 @@ export default function Editor() {
         if (mode === "top") y = 4;
         if (mode === "middle") y = 50 - hPct / 2;
         if (mode === "bottom") y = 92 - hPct;
-        return { ...w, x: maybeSnap(x, 90), y: maybeSnap(y, 90) };
+        return { ...w, x: clamp(x, 0, 90), y: clamp(y, 0, 90) };
       }),
     }));
   };
@@ -298,77 +510,85 @@ export default function Editor() {
   };
 
   const onPointerUp = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (dragRef.current) {
-      event.currentTarget.releasePointerCapture(event.pointerId);
-      dragRef.current = null;
+    if (!dragRef.current) return;
+    const target = event.target;
+    if (target instanceof Element && target.hasPointerCapture(event.pointerId)) {
+      target.releasePointerCapture(event.pointerId);
     }
+    dragRef.current = null;
   };
 
   const onUpload = async (file: File | undefined) => {
     if (!file) return;
+    if (!uploadKey) {
+      setBgNote("Enter the upload key first (in the Cloud section).");
+      return;
+    }
     setBgBusy(true);
     setBgNote("");
-    const objectUrl = URL.createObjectURL(file);
-    setLocalBg((prev) => {
-      if (prev) URL.revokeObjectURL(prev);
-      return objectUrl;
-    });
     try {
-      const compressed = await compressImage(file);
-      const body = new FormData();
-      body.append("file", compressed, "bg.jpg");
-      const res = await fetch("/api/bg", { method: "POST", body });
-      const data = (await res.json()) as { url?: string; error?: string };
-      if (!res.ok || !data.url) {
-        setBgNote(data.error || "Upload failed. Using a local preview. Pick a demo BG for the Shortcut URL.");
-        update({ bg: objectUrl.startsWith("blob:") ? "" : objectUrl, bgScale: 1, bgX: 50, bgY: 50 });
+      const ref = cloud ?? (await saveConfig(configRef.current, null));
+      if (!ref) {
+        setBgNote("Photo upload needs a cloud layout. See the Cloud section for what went wrong.");
         return;
       }
-      update({ bg: data.url, bgScale: 1, bgX: 50, bgY: 50 });
-      setLocalBg("");
-      URL.revokeObjectURL(objectUrl);
-      setBgNote("Background uploaded.");
+      let compressed: Blob;
+      try {
+        compressed = await compressImage(file);
+      } catch {
+        setBgNote("Could not read that image. Try a JPEG or PNG.");
+        return;
+      }
+      const body = new FormData();
+      body.append("file", compressed, "bg.jpg");
+      body.append("id", ref.id);
+      body.append("editKey", ref.editKey);
+      const res = await fetch("/api/bg", { method: "POST", headers: { "x-upload-key": uploadKey }, body });
+      const data = await readJson(res);
+      if (!res.ok || typeof data.url !== "string" || !isBlobUrl(data.url)) {
+        setBgNote(errorText(data, "Upload failed."));
+        return;
+      }
+      const latest = configRef.current;
+      const next: WallpaperConfig = { ...latest, bg: data.url, bgScale: 1, bgX: 50, bgY: 50 };
+      setBgVersion(Date.now());
+      setConfig(next);
+      const saved = await saveConfig(next, ref);
+      setBgNote(saved ? "Photo uploaded and saved to cloud." : "Photo uploaded. Press Save to cloud so the wallpaper link uses it.");
     } catch {
-      setBgNote("Could not upload. Pick a demo background for the daily URL.");
+      setBgNote("Upload failed. Check your connection and try again.");
     } finally {
       setBgBusy(false);
     }
   };
 
   const toggleSnap = () => {
-    setSnap((on) => {
-      const next = !on;
-      if (next) {
-        setConfig((prev) => ({
-          ...prev,
-          widgets: prev.widgets.map((w) => ({
-            ...w,
-            x: snapFromCenter(w.x, 90),
-            y: snapFromCenter(w.y, 90),
-          })),
-          glass: {
-            ...prev.glass,
-            x: snapFromCenter(prev.glass.x, 90),
-            y: snapFromCenter(prev.glass.y, 90),
-          },
-        }));
-      }
-      return next;
-    });
+    const next = !snap;
+    setSnap(next);
+    if (!next) return;
+    setConfig((prev) => ({
+      ...prev,
+      widgets: prev.widgets.map((w) => ({
+        ...w,
+        x: snapFromCenter(w.x, 90),
+        y: snapFromCenter(w.y, 90),
+      })),
+      glass: {
+        ...prev.glass,
+        x: snapFromCenter(prev.glass.x, 90),
+        y: snapFromCenter(prev.glass.y, 90),
+      },
+    }));
   };
 
-  const copyWallpaperUrl = async () => {
-    const url = wallpaperUrl(window.location.origin, config);
-    await navigator.clipboard.writeText(url);
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 2000);
-  };
+  const useMyZone = () => update({ tz: nearestTz(-new Date().getTimezoneOffset()) });
 
   const previewHeight = 680;
   const previewWidth = previewHeight * (config.width / config.height);
   const scale = previewWidth / config.width;
-  const canCopy = isBirthday(config.birthday);
-  const demo = DEMO_BACKGROUNDS.find((d) => d.src === previewBg);
+  const canShare = isBirthday(config.birthday);
+  const demo = DEMO_BACKGROUNDS.find((d) => d.src === config.bg);
+  const previewBg = isBlobUrl(config.bg) ? (bgVersion ? `${config.bg}?v=${bgVersion}` : config.bg) : "";
 
   return (
     <div className="mx-auto flex min-h-screen max-w-7xl flex-col gap-8 px-4 py-8 lg:flex-row lg:items-start">
@@ -378,10 +598,34 @@ export default function Editor() {
           <h1 className="mt-1 text-2xl font-semibold">Wallpaper settings</h1>
         </header>
 
+        {pending ? (
+          <div className="rounded-lg border border-orange-500/60 bg-orange-500/10 p-3 text-sm">
+            <p className="text-neutral-200">This link has a layout. Load it? (replaces your saved one)</p>
+            <div className="mt-2 flex gap-2">
+              <button
+                type="button"
+                onClick={loadPending}
+                className="rounded-lg bg-orange-500 px-3 py-1.5 text-sm font-medium text-black"
+              >
+                Load
+              </button>
+              <button
+                type="button"
+                onClick={() => setPending(null)}
+                className="rounded-lg border border-neutral-700 bg-neutral-900 px-3 py-1.5 text-sm text-neutral-200"
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+        ) : null}
+        {importNote ? <p className="text-xs text-amber-400">{importNote}</p> : null}
+
         <label className="block space-y-1.5 text-sm">
           <span className="text-neutral-300">Birthday</span>
           <input
             type="date"
+            max={today}
             value={config.birthday}
             onChange={(e) => update({ birthday: e.target.value })}
             className="w-full rounded-lg border border-neutral-800 bg-neutral-900 px-3 py-2 text-neutral-100"
@@ -395,7 +639,7 @@ export default function Editor() {
             min={1}
             max={120}
             value={config.life}
-            onChange={(e) => update({ life: Number(e.target.value) || 80 })}
+            onChange={(e) => update({ life: num(e.target.value, config.life) })}
             className="w-full rounded-lg border border-neutral-800 bg-neutral-900 px-3 py-2 text-neutral-100"
           />
         </label>
@@ -417,6 +661,32 @@ export default function Editor() {
             ))}
           </select>
         </label>
+
+        <div className="space-y-1.5 text-sm">
+          <span className="text-neutral-300">Timezone</span>
+          <div className="flex gap-1">
+            <select
+              aria-label="Timezone"
+              value={config.tz}
+              onChange={(e) => update({ tz: Number(e.target.value) })}
+              className="min-w-0 flex-1 rounded-lg border border-neutral-800 bg-neutral-900 px-3 py-2 text-neutral-100"
+            >
+              {tzOptions.map((tz) => (
+                <option key={tz} value={tz}>
+                  {formatTz(tz)}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={useMyZone}
+              className="shrink-0 rounded-lg border border-neutral-700 bg-neutral-900 px-3 py-2 text-xs text-neutral-200 hover:border-orange-400"
+            >
+              Use my zone
+            </button>
+          </div>
+          <p className="text-xs text-neutral-500">When the wallpaper rolls over to the next day.</p>
+        </div>
 
         <div className="space-y-2">
           <p className="text-sm text-neutral-300">Layers</p>
@@ -444,16 +714,13 @@ export default function Editor() {
         {layer === "bg" ? (
           <div className="space-y-3">
             <p className="text-sm text-neutral-300">Background</p>
-            <p className="text-xs text-neutral-500">Demo folder: public/demo. Drag on the phone to pan.</p>
+            <p className="text-xs text-neutral-500">Pick a demo gradient or upload one photo. Drag on the phone to pan.</p>
             <div className="grid grid-cols-2 gap-2">
               {DEMO_BACKGROUNDS.map((item) => (
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => {
-                    setLocalBg("");
-                    update({ bg: item.src, bgScale: 1, bgX: 50, bgY: 50 });
-                  }}
+                  onClick={() => update({ bg: item.src, bgScale: 1, bgX: 50, bgY: 50 })}
                   className={`overflow-hidden rounded-lg border text-left ${
                     config.bg === item.src ? "border-orange-400" : "border-neutral-800"
                   }`}
@@ -463,10 +730,25 @@ export default function Editor() {
                 </button>
               ))}
             </div>
-            <label className="flex cursor-pointer items-center justify-center rounded-lg border border-dashed border-neutral-700 px-3 py-3 text-sm text-neutral-300 hover:border-orange-400">
-              {bgBusy ? "Uploading…" : "Upload image"}
-              <input type="file" accept="image/jpeg,image/png,image/webp" className="hidden" onChange={(e) => onUpload(e.target.files?.[0])} />
+            <label
+              className={`flex items-center justify-center rounded-lg border border-dashed border-neutral-700 px-3 py-3 text-sm text-neutral-300 ${
+                bgBusy ? "cursor-wait opacity-60" : "cursor-pointer hover:border-orange-400"
+              }`}
+            >
+              {bgBusy ? "Uploading…" : "Upload photo"}
+              <input
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                className="hidden"
+                disabled={bgBusy}
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = "";
+                  void onUpload(file);
+                }}
+              />
             </label>
+            <p className="text-xs text-neutral-500">Needs the upload key. Saves to cloud first if you have not yet. Stored as JPEG under 4 MB.</p>
             <label className="block space-y-1 text-sm text-neutral-300">
               Size {Math.round(config.bgScale * 100)}%
               <input
@@ -487,6 +769,15 @@ export default function Editor() {
           <div className="space-y-3">
             <p className="text-sm text-neutral-300">Glass morph</p>
             <p className="text-xs text-neutral-500">Drag the rectangle. Corners resize. Place it under the calendars.</p>
+            <label className="flex items-center gap-2 text-sm text-neutral-200">
+              <input
+                type="checkbox"
+                checked={config.glass.on}
+                onChange={(e) => update({ glass: { ...config.glass, on: e.target.checked } })}
+                className="accent-orange-400"
+              />
+              Show glass
+            </label>
             <label className="block space-y-1 text-sm text-neutral-300">
               Corner curve {Math.round(config.glass.radius)}
               <input
@@ -605,28 +896,43 @@ export default function Editor() {
           </div>
         ) : null}
 
-        <div className="flex flex-col gap-2">
+        <div className="space-y-3 rounded-lg border border-neutral-800 p-3">
+          <p className="text-sm font-medium text-neutral-200">Cloud</p>
+          <label className="block space-y-1.5 text-sm">
+            <span className="text-neutral-300">Upload key</span>
+            <input
+              type="password"
+              autoComplete="off"
+              value={uploadKey}
+              onChange={(e) => setUploadKey(e.target.value)}
+              className="w-full rounded-lg border border-neutral-800 bg-neutral-900 px-3 py-2 text-neutral-100"
+            />
+            <span className="block text-xs text-neutral-500">
+              Ask the person who hosts this for the key. Needed to save to cloud or upload a photo.
+            </span>
+          </label>
           <button
             type="button"
-            disabled={!canCopy}
-            onClick={copyWallpaperUrl}
-            className="rounded-lg bg-orange-500 px-4 py-2.5 text-sm font-medium text-black disabled:cursor-not-allowed disabled:opacity-40"
+            disabled={!canShare || cloudBusy}
+            onClick={saveToCloud}
+            className="w-full rounded-lg bg-orange-500 px-4 py-2.5 text-sm font-medium text-black disabled:cursor-not-allowed disabled:opacity-40"
           >
-            {copied ? "Copied" : "Copy wallpaper URL"}
+            {cloudBusy ? "Saving…" : "Save to cloud"}
           </button>
-          {canCopy && origin ? (
-            <a
-              href={wallpaperUrl(origin, config)}
-              target="_blank"
-              rel="noreferrer"
-              className="text-center text-sm text-neutral-400 underline-offset-2 hover:text-white hover:underline"
+          {!canShare ? <p className="text-xs text-neutral-500">Set your birthday to save.</p> : null}
+          {cloudNote ? <p className="text-xs text-amber-400">{cloudNote}</p> : null}
+          {cloud ? (
+            <button
+              type="button"
+              onClick={forgetCloud}
+              className="text-xs text-neutral-500 underline-offset-2 hover:text-neutral-300 hover:underline"
             >
-              Open PNG in a new tab
-            </a>
-          ) : (
-            <p className="text-xs text-neutral-500">Set your birthday to copy a daily Shortcut URL.</p>
-          )}
+              Forget cloud layout on this device
+            </button>
+          ) : null}
         </div>
+
+        <LinksPanel origin={origin} config={config} cloud={cloud} canShare={canShare} />
       </aside>
 
       <section className="flex min-w-0 flex-1 flex-col items-center">
@@ -642,12 +948,14 @@ export default function Editor() {
               height: config.height,
               transform: `scale(${scale})`,
               cursor: layer === "bg" ? "grab" : "default",
+              fontFamily: "WallpaperSans, sans-serif",
+              fontSynthesis: "none",
             }}
             onPointerMove={onPointerMove}
             onPointerUp={onPointerUp}
             onPointerCancel={onPointerUp}
           >
-            <div className="absolute inset-0 overflow-hidden" onPointerDown={onBgPointerDown}>
+            <div className="absolute inset-0 touch-none overflow-hidden" onPointerDown={onBgPointerDown}>
               {demo ? (
                 <div
                   className="absolute"
@@ -680,50 +988,50 @@ export default function Editor() {
               )}
             </div>
 
-            <div
-              className={`absolute overflow-hidden ${layer === "filter" ? "cursor-grab" : "pointer-events-none"}`}
-              style={{
-                left: `${config.glass.x}%`,
-                top: `${config.glass.y}%`,
-                width: `${config.glass.w}%`,
-                height: `${config.glass.h}%`,
-                borderRadius: config.glass.radius,
-                background: `rgba(255,255,255,${config.glass.opacity * 0.18})`,
-                backdropFilter: `blur(${10 + config.glass.opacity * 20}px)`,
-                WebkitBackdropFilter: `blur(${10 + config.glass.opacity * 20}px)`,
-                boxShadow: "inset 0 0 0 3px rgba(255,255,255,0.28)",
-                zIndex: layer === "filter" ? 20 : 3,
-              }}
-              onPointerDown={onGlassPointerDown}
-              onPointerMove={onPointerMove}
-              onPointerUp={onPointerUp}
-            >
+            {config.glass.on ? (
               <div
-                className="absolute inset-0"
+                className={`absolute touch-none overflow-hidden ${layer === "filter" ? "cursor-grab" : "pointer-events-none"}`}
                 style={{
-                  opacity: config.glass.noise,
-                  backgroundImage: "url(/demo/noise.svg)",
-                  backgroundSize: "180px 180px",
-                  mixBlendMode: "overlay",
+                  left: `${config.glass.x}%`,
+                  top: `${config.glass.y}%`,
+                  width: `${config.glass.w}%`,
+                  height: `${config.glass.h}%`,
+                  borderRadius: config.glass.radius,
+                  background: `rgba(255,255,255,${config.glass.opacity * 0.18})`,
+                  backdropFilter: `blur(${10 + config.glass.opacity * 20}px)`,
+                  WebkitBackdropFilter: `blur(${10 + config.glass.opacity * 20}px)`,
+                  boxShadow: "inset 0 0 0 3px rgba(255,255,255,0.28)",
+                  zIndex: layer === "filter" ? 20 : 3,
                 }}
-              />
-              {layer === "filter"
-                ? (["nw", "ne", "sw", "se"] as const).map((corner) => (
-                    <div
-                      key={corner}
-                      onPointerDown={(e) => onGlassResizeDown(e, corner)}
-                      className="absolute h-14 w-14 rounded-full bg-orange-400"
-                      style={{
-                        top: corner.startsWith("n") ? -12 : undefined,
-                        bottom: corner.startsWith("s") ? -12 : undefined,
-                        left: corner.endsWith("w") ? -12 : undefined,
-                        right: corner.endsWith("e") ? -12 : undefined,
-                        cursor: `${corner}-resize`,
-                      }}
-                    />
-                  ))
-                : null}
-            </div>
+                onPointerDown={onGlassPointerDown}
+              >
+                <div
+                  className="absolute inset-0"
+                  style={{
+                    opacity: config.glass.noise,
+                    backgroundImage: "url(/demo/noise.svg)",
+                    backgroundSize: "180px 180px",
+                    mixBlendMode: "overlay",
+                  }}
+                />
+                {layer === "filter"
+                  ? (["nw", "ne", "sw", "se"] as const).map((corner) => (
+                      <div
+                        key={corner}
+                        onPointerDown={(e) => onGlassResizeDown(e, corner)}
+                        className="absolute h-14 w-14 touch-none rounded-full bg-orange-400"
+                        style={{
+                          top: corner.startsWith("n") ? -12 : undefined,
+                          bottom: corner.startsWith("s") ? -12 : undefined,
+                          left: corner.endsWith("w") ? -12 : undefined,
+                          right: corner.endsWith("e") ? -12 : undefined,
+                          cursor: `${corner}-resize`,
+                        }}
+                      />
+                    ))
+                  : null}
+              </div>
+            ) : null}
 
             {snap ? (
               <div
@@ -756,9 +1064,6 @@ export default function Editor() {
                   top: `${widget.y}%`,
                   zIndex: widget.z + 10,
                 }}
-                onPointerMove={onPointerMove}
-                onPointerUp={onPointerUp}
-                onPointerCancel={onPointerUp}
               >
                 <div className="pointer-events-none absolute right-0 bottom-full left-0 mb-4 w-max rounded-md bg-black/75 px-3 py-1 text-[48px] leading-none font-medium text-orange-300">
                   {widgetLabel(widget.id)}

@@ -6,9 +6,9 @@ export function LegacyWallpaper({
 }: {
   stats: LifeStats;
 }) {
-  const { age, daysLeft, totalDaysInLife, daysInCurrentYear, currentOngoingDayIndex, daysLeftThisYear } = stats;
+  const { age, life, daysLeft, totalDaysInLife, daysInCurrentYear, currentOngoingDayIndex, daysLeftThisYear } = stats;
 
-  const totalCells = 40;
+  const totalCells = Math.ceil(Math.max(1, Math.round(life)) / 2);
   const cols1 = 10;
   const size1 = 48;
   const gap1 = 16;
@@ -122,7 +122,7 @@ export function LegacyWallpaper({
               justifyContent: "center",
             }}
           >
-            You have &nbsp;<span style={{ color: theme.orange }}>{daysLeft.toLocaleString()}</span>&nbsp; days left
+            You have &nbsp;<span style={{ color: theme.orange }}>{daysLeft.toLocaleString("en-US")}</span>&nbsp; days left
             <div style={{ display: "flex", alignItems: "center", marginLeft: "24px" }}>
               <div
                 style={{
@@ -201,7 +201,7 @@ export function LegacyWallpaper({
             }}
           >
             You have &nbsp;
-            <span style={{ color: theme.orange }}>{daysLeftThisYear.toLocaleString()}</span>
+            <span style={{ color: theme.orange }}>{daysLeftThisYear.toLocaleString("en-US")}</span>
             &nbsp; days left in this year
           </div>
           <div style={{ display: "flex" }}>

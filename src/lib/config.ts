@@ -1,6 +1,20 @@
-import { clamp } from "./math";
+// `.ts` extension on purpose: this module and ./time.ts are loaded directly by
+// `node --test` (no bundler), which needs explicit extensions.
+import { DEFAULT_TZ_MINUTES, MAX_TZ_MINUTES, MIN_TZ_MINUTES, isBirthday } from "./time.ts";
 
-export { clamp } from "./math";
+export function clamp(n: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, n));
+}
+
+/** Finite number from a number or numeric string, else `fallback`. Unlike `Number(v) || d`, keeps a legitimate 0. */
+export function num(v: unknown, fallback: number): number {
+  if (typeof v === "number") return Number.isFinite(v) ? v : fallback;
+  if (typeof v === "string" && v.trim() !== "") {
+    const n = Number(v);
+    return Number.isFinite(n) ? n : fallback;
+  }
+  return fallback;
+}
 
 export const WIDGET_IDS = [
   "daysLife",
@@ -39,6 +53,7 @@ export type PlacedWidget = {
 };
 
 export type GlassLayer = {
+  on: boolean;
   x: number;
   y: number;
   w: number;
@@ -51,6 +66,8 @@ export type GlassLayer = {
 export type WallpaperConfig = {
   birthday: string;
   life: number;
+  /** Minutes east of UTC. Controls when the wallpaper rolls over. */
+  tz: number;
   width: number;
   height: number;
   bg: string;
@@ -62,6 +79,9 @@ export type WallpaperConfig = {
 };
 
 export type EditorLayer = "bg" | "filter" | "text";
+
+/** A saved-to-cloud config. `id` is the public wallpaper handle; `editKey` is private. */
+export type CloudRef = { id: string; editKey: string };
 
 export const GRID_STEP = 5;
 
@@ -148,6 +168,7 @@ export const WIDGET_CATEGORIES: CatalogCategory[] = [
 
 export const WIDGET_CATALOG: CatalogItem[] = WIDGET_CATEGORIES.flatMap((c) => c.items);
 
+/** `src` is an opaque id kept for URL stability; both renderers paint the gradient, no file is loaded. */
 export const DEMO_BACKGROUNDS = [
   { id: "night", label: "Night", src: "/demo/night.svg", from: "#070b14", to: "#24183a" },
   { id: "ember", label: "Ember", src: "/demo/ember.svg", from: "#140805", to: "#6a2e14" },
@@ -160,12 +181,41 @@ export const SCREEN_PRESETS = [
   { name: "iPhone 14/15 Pro", width: 1179, height: 2556 },
   { name: "iPhone 14/15 Pro Max", width: 1290, height: 2796 },
   { name: "iPhone 16 Pro", width: 1206, height: 2622 },
+  { name: "iPhone 16 Pro Max", width: 1320, height: 2868 },
 ] as const;
+
+export const MIN_CANVAS = 200;
+export const MAX_CANVAS_WIDTH = 2000;
+export const MAX_CANVAS_HEIGHT = 4000;
+
+/** Whole-hour offsets plus the common half/quarter-hour zones, in minutes east of UTC. */
+export const TZ_PRESETS: number[] = [
+  -720, -660, -600, -540, -480, -420, -360, -300, -240, -210, -180, -120, -60, 0,
+  60, 120, 180, 210, 240, 270, 300, 330, 345, 360, 390, 420, 480, 540, 570, 600, 660, 720, 780, 840,
+];
+
+export function formatTz(minutes: number): string {
+  const sign = minutes < 0 ? "−" : "+";
+  const abs = Math.abs(minutes);
+  const h = Math.floor(abs / 60);
+  const m = abs % 60;
+  return `GMT${sign}${h}${m ? `:${String(m).padStart(2, "0")}` : ""}`;
+}
 
 export const STORAGE_KEY = "lifecalendar-config";
 export const SNAP_STORAGE_KEY = "lifecalendar-snap";
+export const CLOUD_STORAGE_KEY = "lifecalendar-cloud";
+export const UPLOAD_KEY_STORAGE_KEY = "lifecalendar-upload-key";
+
+/** Shared by /api/bg (upload cap) and resolve-bg (fetch cap). Change both by changing this. */
+export const MAX_BG_BYTES = 4 * 1024 * 1024;
+
+export const CLOUD_ID_RE = /^[A-Za-z0-9_-]{12,40}$/;
+export const CLOUD_KEY_RE = /^[A-Za-z0-9_-]{12,80}$/;
+const BLOB_HOST_RE = /^https:\/\/[a-z0-9-]+\.public\.blob\.vercel-storage\.com\/[^\s?#]+$/i;
 
 export const DEFAULT_GLASS: GlassLayer = {
+  on: true,
   x: 6,
   y: 34,
   w: 88,
@@ -186,6 +236,7 @@ export function isValidVariant(id: WidgetId, variant: string): boolean {
 export const DEFAULT_CONFIG: WallpaperConfig = {
   birthday: "",
   life: 80,
+  tz: DEFAULT_TZ_MINUTES,
   width: 1170,
   height: 2532,
   bg: "/demo/night.svg",
@@ -202,12 +253,33 @@ export const DEFAULT_CONFIG: WallpaperConfig = {
   ],
 };
 
-function isWidgetId(value: string): value is WidgetId {
-  return (WIDGET_IDS as readonly string[]).includes(value);
+function isWidgetId(value: unknown): value is WidgetId {
+  return typeof value === "string" && (WIDGET_IDS as readonly string[]).includes(value);
 }
 
+export function isDemoBg(value: string): boolean {
+  return DEMO_BACKGROUNDS.some((d) => d.src === value);
+}
+
+export function isBlobUrl(value: string): boolean {
+  return BLOB_HOST_RE.test(value);
+}
+
+/**
+ * The single choke point for what the wallpaper route will fetch and what the editor will put in an <img>.
+ * Keep it an exact allowlist. Never add `data:`, `file:`, or a generic http(s) match here: it gates both a
+ * browser <img src> and a server-side fetch on the Edge function.
+ */
 export function isBgPath(value: string): boolean {
-  return /^https?:\/\//i.test(value) || value.startsWith("/demo/");
+  return isDemoBg(value) || isBlobUrl(value);
+}
+
+export function isCloudId(value: unknown): value is string {
+  return typeof value === "string" && CLOUD_ID_RE.test(value);
+}
+
+export function isCloudKey(value: unknown): value is string {
+  return typeof value === "string" && CLOUD_KEY_RE.test(value);
 }
 
 export function snapFromCenter(n: number, max: number): number {
@@ -216,22 +288,23 @@ export function snapFromCenter(n: number, max: number): number {
 
 function normalizeGlass(raw: Partial<GlassLayer> | undefined): GlassLayer {
   return {
-    x: clamp(Number(raw?.x) || DEFAULT_GLASS.x, 0, 90),
-    y: clamp(Number(raw?.y) || DEFAULT_GLASS.y, 0, 90),
-    w: clamp(Number(raw?.w) || DEFAULT_GLASS.w, 8, 100),
-    h: clamp(Number(raw?.h) || DEFAULT_GLASS.h, 8, 100),
-    radius: clamp(Number(raw?.radius) || DEFAULT_GLASS.radius, 0, 120),
-    opacity: clamp(Number(raw?.opacity) || DEFAULT_GLASS.opacity, 0.05, 0.9),
-    noise: clamp(Number.isFinite(Number(raw?.noise)) ? Number(raw?.noise) : DEFAULT_GLASS.noise, 0, 1),
+    on: raw?.on === undefined ? DEFAULT_GLASS.on : Boolean(raw.on),
+    x: clamp(num(raw?.x, DEFAULT_GLASS.x), 0, 90),
+    y: clamp(num(raw?.y, DEFAULT_GLASS.y), 0, 90),
+    w: clamp(num(raw?.w, DEFAULT_GLASS.w), 8, 100),
+    h: clamp(num(raw?.h, DEFAULT_GLASS.h), 8, 100),
+    radius: clamp(num(raw?.radius, DEFAULT_GLASS.radius), 0, 120),
+    opacity: clamp(num(raw?.opacity, DEFAULT_GLASS.opacity), 0.05, 0.9),
+    noise: clamp(num(raw?.noise, DEFAULT_GLASS.noise), 0, 1),
   };
 }
 
 export function normalizeWidgets(raw: unknown): PlacedWidget[] {
-  if (!Array.isArray(raw)) return DEFAULT_CONFIG.widgets;
+  if (!Array.isArray(raw)) return DEFAULT_CONFIG.widgets.map((w) => ({ ...w }));
   const seen = new Set<WidgetId>();
   const widgets: PlacedWidget[] = [];
   for (const item of raw) {
-    if (!item || !isWidgetId(item.id) || seen.has(item.id)) continue;
+    if (!item || typeof item !== "object" || !isWidgetId(item.id) || seen.has(item.id)) continue;
     seen.add(item.id);
     const variant = typeof item.variant === "string" && isValidVariant(item.id, item.variant)
       ? item.variant
@@ -239,27 +312,30 @@ export function normalizeWidgets(raw: unknown): PlacedWidget[] {
     widgets.push({
       id: item.id,
       variant,
-      x: clamp(Number(item.x) || 0, 0, 95),
-      y: clamp(Number(item.y) || 0, 0, 95),
-      z: Number.isFinite(Number(item.z)) ? Number(item.z) : widgets.length + 1,
+      x: clamp(num(item.x, 0), 0, 95),
+      y: clamp(num(item.y, 0), 0, 95),
+      z: num(item.z, widgets.length + 1),
     });
   }
   return widgets;
 }
 
-export function normalizeConfig(parsed: Partial<WallpaperConfig>): WallpaperConfig {
-  const bg = typeof parsed.bg === "string" && isBgPath(parsed.bg) ? parsed.bg : DEFAULT_CONFIG.bg;
+/** Coerce anything JSON-shaped into a valid config. Never throws. An invalid birthday becomes "". */
+export function normalizeConfig(parsed: Partial<WallpaperConfig> | null | undefined): WallpaperConfig {
+  const p = parsed && typeof parsed === "object" ? parsed : {};
+  const bg = typeof p.bg === "string" && isBgPath(p.bg) ? p.bg : DEFAULT_CONFIG.bg;
   return {
-    birthday: typeof parsed.birthday === "string" ? parsed.birthday : "",
-    life: clamp(Number(parsed.life) || 80, 1, 120),
-    width: Math.round(clamp(Number(parsed.width) || 1170, 200, 2000)),
-    height: Math.round(clamp(Number(parsed.height) || 2532, 200, 4000)),
+    birthday: typeof p.birthday === "string" && isBirthday(p.birthday) ? p.birthday : "",
+    life: Math.round(clamp(num(p.life, DEFAULT_CONFIG.life), 1, 120)),
+    tz: Math.round(clamp(num(p.tz, DEFAULT_TZ_MINUTES), MIN_TZ_MINUTES, MAX_TZ_MINUTES)),
+    width: Math.round(clamp(num(p.width, DEFAULT_CONFIG.width), MIN_CANVAS, MAX_CANVAS_WIDTH)),
+    height: Math.round(clamp(num(p.height, DEFAULT_CONFIG.height), MIN_CANVAS, MAX_CANVAS_HEIGHT)),
     bg,
-    bgScale: clamp(Number(parsed.bgScale) || 1, 1, 3),
-    bgX: clamp(Number.isFinite(Number(parsed.bgX)) ? Number(parsed.bgX) : 50, 0, 100),
-    bgY: clamp(Number.isFinite(Number(parsed.bgY)) ? Number(parsed.bgY) : 50, 0, 100),
-    glass: normalizeGlass(parsed.glass),
-    widgets: normalizeWidgets(parsed.widgets),
+    bgScale: clamp(num(p.bgScale, 1), 1, 3),
+    bgX: clamp(num(p.bgX, 50), 0, 100),
+    bgY: clamp(num(p.bgY, 50), 0, 100),
+    glass: normalizeGlass(p.glass),
+    widgets: normalizeWidgets(p.widgets),
   };
 }
 
@@ -279,22 +355,33 @@ function fromBase64Url(value: string): string {
   return new TextDecoder().decode(bytes);
 }
 
+/** Normalizes first, so the encoded URL always matches what `decodeConfig` will produce. */
 export function encodeConfig(config: WallpaperConfig): string {
-  return toBase64Url(JSON.stringify(config));
+  return toBase64Url(JSON.stringify(normalizeConfig(config)));
 }
 
+/** Returns null for garbage, and for any config without a valid birthday. */
 export function decodeConfig(value: string): WallpaperConfig | null {
   try {
     const parsed = JSON.parse(fromBase64Url(value)) as Partial<WallpaperConfig>;
-    if (typeof parsed.birthday !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(parsed.birthday)) {
-      return null;
-    }
+    if (typeof parsed?.birthday !== "string" || !isBirthday(parsed.birthday)) return null;
     return normalizeConfig(parsed);
   } catch {
     return null;
   }
 }
 
+/** Stateless wallpaper URL: the whole layout travels in the query string. */
 export function wallpaperUrl(origin: string, config: WallpaperConfig): string {
   return `${origin}/api/life?c=${encodeConfig(config)}`;
+}
+
+/** Stable wallpaper URL for a cloud-saved config. Safe to share; it can only render. */
+export function cloudWallpaperUrl(origin: string, id: string): string {
+  return `${origin}/api/life?u=${encodeURIComponent(id)}`;
+}
+
+/** Private edit link. Anyone holding it can change the layout. */
+export function editUrl(origin: string, ref: CloudRef): string {
+  return `${origin}/settings?u=${encodeURIComponent(ref.id)}&k=${encodeURIComponent(ref.editKey)}`;
 }

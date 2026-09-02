@@ -1,59 +1,120 @@
+import { get } from "@vercel/blob";
 import { ImageResponse } from "@vercel/og";
-import { NextRequest } from "next/server";
+import type { NextRequest } from "next/server";
+import type { ReactElement } from "react";
 import { ComposedWallpaper } from "@/lib/compose";
-import { decodeConfig } from "@/lib/config";
+import {
+  DEFAULT_CONFIG,
+  decodeConfig,
+  isBlobUrl,
+  isCloudId,
+  normalizeConfig,
+  num,
+  type WallpaperConfig,
+} from "@/lib/config";
 import { LegacyWallpaper } from "@/lib/legacy-wallpaper";
 import { resolveBackground } from "@/lib/resolve-bg";
-import { computeLifeStats } from "@/lib/time";
+import { computeLifeStats, isBirthday, secondsUntilNextMidnight } from "@/lib/time";
 
 export const runtime = "edge";
 
-const PNG_HEADERS = {
-  "Cache-Control": "no-store, no-cache, must-revalidate, proxy-revalidate",
-  Pragma: "no-cache",
-  Expires: "0",
+/** Short CDN cache on u-mode errors, so a bot re-hitting a dead link does not cost a Blob read per request. */
+const ERROR_CACHE = {
+  "cdn-cache-control": "public, s-maxage=60",
+  "vercel-cdn-cache-control": "public, s-maxage=60",
 };
+
+const MAX_CONFIG_BLOB_BYTES = 64 * 1024;
+
+function text(body: string, status: number, headers?: Record<string, string>): Response {
+  return new Response(body, { status, headers });
+}
+
+/**
+ * Keep keys lowercase: if these are ever passed to ImageResponse again, a capitalised key would append
+ * to @vercel/og's lowercase default instead of replacing it. No stale-while-revalidate: on a
+ * once-a-day fetch it would serve yesterday's image.
+ */
+function cacheHeaders(tzMinutes: number): Record<string, string> {
+  const ttl = secondsUntilNextMidnight(tzMinutes);
+  return {
+    "cache-control": "public, max-age=0, must-revalidate",
+    "cdn-cache-control": `public, s-maxage=${ttl}`,
+    "vercel-cdn-cache-control": `public, s-maxage=${ttl}`,
+    "x-robots-tag": "noindex, noimageindex",
+  };
+}
+
+/** Buffers the whole PNG so a satori throw becomes a catchable error instead of a truncated 200. */
+async function renderPng(tree: ReactElement, config: WallpaperConfig): Promise<Response> {
+  const png = await new ImageResponse(tree, { width: config.width, height: config.height }).arrayBuffer();
+  return new Response(png, {
+    status: 200,
+    headers: { "content-type": "image/png", ...cacheHeaders(config.tz) },
+  });
+}
+
+async function renderComposed(config: WallpaperConfig): Promise<Response> {
+  const stats = computeLifeStats(config.birthday, config.life, Date.now(), config.tz);
+  const bg = isBlobUrl(config.bg) ? await resolveBackground(config.bg) : config.bg;
+  return renderPng(<ComposedWallpaper config={{ ...config, bg }} stats={stats} />, config);
+}
+
+async function renderLegacy(config: WallpaperConfig): Promise<Response> {
+  const stats = computeLifeStats(config.birthday, config.life, Date.now(), config.tz);
+  return renderPng(<LegacyWallpaper stats={stats} />, config);
+}
+
+async function loadCloudConfig(id: string): Promise<WallpaperConfig | null> {
+  const result = await get(`configs/${id}.json`, { access: "public" });
+  if (!result || result.statusCode !== 200) return null;
+  if (result.blob.size > MAX_CONFIG_BLOB_BYTES) {
+    await result.stream.cancel();
+    return null;
+  }
+  try {
+    const stored = JSON.parse(await new Response(result.stream).text()) as { config?: Partial<WallpaperConfig> } | null;
+    return normalizeConfig(stored?.config);
+  } catch {
+    return null;
+  }
+}
 
 export async function GET(req: NextRequest) {
   try {
     const { searchParams } = new URL(req.url);
+
+    const id = searchParams.get("u");
+    if (id !== null) {
+      if (!isCloudId(id)) return text('Invalid "u" id', 400);
+      if (!process.env.BLOB_READ_WRITE_TOKEN) return text("Cloud wallpapers are not enabled on this deployment", 501);
+      const config = await loadCloudConfig(id);
+      if (!config) return text("No wallpaper saved under that id", 404, ERROR_CACHE);
+      if (!config.birthday) return text("Saved wallpaper has no birthday", 400, ERROR_CACHE);
+      return await renderComposed(config);
+    }
+
     const encoded = searchParams.get("c");
-
-    if (encoded) {
+    if (encoded !== null) {
       const config = decodeConfig(encoded);
-      if (!config) {
-        return new Response('Invalid "c" config', { status: 400 });
-      }
-      const stats = computeLifeStats(config.birthday, config.life);
-      const isDemo = config.bg.startsWith("/demo/");
-      let bg = config.bg;
-      if (!isDemo && bg) {
-        const absolute = bg.startsWith("/") ? new URL(bg, req.url).toString() : bg;
-        bg = (await resolveBackground(absolute)) || "";
-      }
-      return new ImageResponse(<ComposedWallpaper config={{ ...config, bg }} stats={stats} />, {
-        width: config.width,
-        height: config.height,
-        headers: PNG_HEADERS,
-      });
+      if (!config) return text('Invalid "c" config', 400);
+      return await renderComposed(config);
     }
 
-    const birthdayStr = searchParams.get("birthday");
-    const width = parseInt(searchParams.get("width") || "1170", 10);
-    const height = parseInt(searchParams.get("height") || "2532", 10);
-    const lifeExpectancy = parseInt(searchParams.get("life") || "80", 10);
-
-    if (!birthdayStr) {
-      return new Response('Missing "birthday" query parameter (format: YYYY-MM-DD)', { status: 400 });
-    }
-
-    const stats = computeLifeStats(birthdayStr, lifeExpectancy);
-    return new ImageResponse(<LegacyWallpaper stats={stats} />, {
-      width,
-      height,
-      headers: PNG_HEADERS,
-    });
-  } catch {
-    return new Response("Internal Server Error", { status: 500 });
+    const birthday = searchParams.get("birthday");
+    if (birthday === null) return text('Missing "birthday" query parameter (format: YYYY-MM-DD)', 400);
+    if (!isBirthday(birthday)) return text('Invalid "birthday" (format: YYYY-MM-DD, not in the future)', 400);
+    return await renderLegacy(
+      normalizeConfig({
+        birthday,
+        width: num(searchParams.get("width"), DEFAULT_CONFIG.width),
+        height: num(searchParams.get("height"), DEFAULT_CONFIG.height),
+        life: num(searchParams.get("life"), DEFAULT_CONFIG.life),
+        tz: num(searchParams.get("tz"), DEFAULT_CONFIG.tz),
+      }),
+    );
+  } catch (err) {
+    console.error("[api/life]", err);
+    return text("Internal Server Error", 500);
   }
 }

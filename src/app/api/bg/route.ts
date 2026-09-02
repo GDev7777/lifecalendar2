@@ -1,34 +1,42 @@
-import { put } from "@vercel/blob";
+import { MAX_BG_BYTES, isCloudId, isCloudKey } from "@/lib/config";
+import {
+  contentLength,
+  editKeyMatches,
+  gateWrite,
+  isJpeg,
+  jsonError,
+  readConfigDoc,
+  writeBackground,
+} from "@/lib/cloud-server";
 
 export const runtime = "nodejs";
 
-const ALLOWED = new Set(["image/jpeg", "image/png", "image/webp"]);
-const MAX_BYTES = 4 * 1024 * 1024;
+const TOO_LARGE = "Photo must be under 4 MB";
 
 export async function POST(req: Request) {
-  if (!process.env.BLOB_READ_WRITE_TOKEN) {
-    return Response.json(
-      { error: "Blob is not configured. Paste a public image URL instead." },
-      { status: 501 },
-    );
-  }
+  try {
+    const denied = gateWrite(req);
+    if (denied) return denied;
+    if (contentLength(req) > MAX_BG_BYTES + 4096) return jsonError(413, TOO_LARGE);
 
-  const form = await req.formData();
-  const file = form.get("file");
-  if (!(file instanceof Blob)) {
-    return Response.json({ error: "Missing file" }, { status: 400 });
-  }
-  const type = file.type || "image/jpeg";
-  if (!ALLOWED.has(type)) {
-    return Response.json({ error: "Use JPEG, PNG, or WebP" }, { status: 400 });
-  }
-  if (file.size > MAX_BYTES) {
-    return Response.json({ error: "Image must be under 4 MB" }, { status: 400 });
-  }
+    const form = await req.formData().catch(() => null);
+    if (!form) return jsonError(400, "Expected a multipart form");
+    const id = form.get("id");
+    const editKey = form.get("editKey");
+    const file = form.get("file");
+    if (!isCloudId(id) || !isCloudKey(editKey)) return jsonError(400, "Invalid id or edit key");
+    if (!(file instanceof Blob)) return jsonError(400, "Missing file");
+    if (file.size > MAX_BG_BYTES) return jsonError(413, TOO_LARGE);
+    if (!(await isJpeg(file))) return jsonError(400, "Only JPEG photos are accepted");
 
-  const blob = await put(`bg/${Date.now()}.jpg`, file, {
-    access: "public",
-    addRandomSuffix: true,
-  });
-  return Response.json({ url: blob.url });
+    const doc = await readConfigDoc(id);
+    if (!doc) return jsonError(404, "Save to cloud first");
+    if (!editKeyMatches(editKey, doc.editKeyHash)) return jsonError(403, "Wrong edit key");
+
+    const url = await writeBackground(id, file);
+    return Response.json({ url });
+  } catch (err) {
+    console.error(err);
+    return jsonError(500, "Something went wrong");
+  }
 }

@@ -397,7 +397,7 @@ export default function Editor({ apiKey, canLogout }: EditorProps) {
           return null;
         }
         if (ref) {
-          setCloudNote("Saved to cloud.");
+          setCloudNote("Saved to cloud. Your Shortcut picks it up within 5 minutes.");
           setCloudSnapshot({ json: JSON.stringify(next), at: Date.now() });
           return ref;
         }

@@ -5,7 +5,7 @@
 // `.ts` extension on the config import on purpose: like ./config.ts and ./time.ts this module is
 // loaded directly by `node` scripts (no bundler), which need explicit extensions.
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { get, put } from "@vercel/blob";
+import { del, get, list, put } from "@vercel/blob";
 import { normalizeConfig, type WallpaperConfig } from "./config.ts";
 
 /** Shape of `configs/<id>.json`. `editKeyHash` is the sha256 hex of the private edit key. */
@@ -79,8 +79,14 @@ export function configPath(id: string): string {
   return `configs/${id}.json`;
 }
 
-export function bgPath(id: string): string {
-  return `bg/${id}.jpg`;
+/** Everything stored for one layout's photo starts with this (ids all have the same length, so prefixes never collide). */
+export function bgPrefix(id: string): string {
+  return `bg/${id}`;
+}
+
+/** A new path for every upload: the wallpaper is cached by its URL, so a replaced photo needs a new address to show. */
+export function bgPath(id: string, stamp: string): string {
+  return `${bgPrefix(id)}-${stamp}.jpg`;
 }
 
 /** Null for anything that isn't a document we wrote. The config is re-normalized on every read. */
@@ -111,9 +117,18 @@ export async function writeConfigDoc(id: string, doc: ConfigDoc): Promise<void> 
   await put(configPath(id), JSON.stringify(doc), { ...PUT_OPTIONS, contentType: "application/json" });
 }
 
-/** Overwrites `bg/<id>.jpg` in place so nothing accumulates. Returns the public URL. */
+/**
+ * Stores the photo under a fresh path and removes this layout's earlier photos, so nothing accumulates.
+ * Returns the public URL. A failed clean-up only leaves an old file behind, so it never fails the upload.
+ */
 export async function writeBackground(id: string, file: Blob): Promise<string> {
-  const blob = await put(bgPath(id), file, { ...PUT_OPTIONS, contentType: "image/jpeg" });
+  const blob = await put(bgPath(id, Date.now().toString(36)), file, { ...PUT_OPTIONS, contentType: "image/jpeg" });
+  try {
+    const old = (await list({ prefix: bgPrefix(id), limit: 100 })).blobs.map((b) => b.url).filter((url) => url !== blob.url);
+    if (old.length) await del(old);
+  } catch (err) {
+    console.error("[bg] could not remove earlier photos:", err instanceof Error ? err.message : err);
+  }
   return blob.url;
 }
 

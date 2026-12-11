@@ -36,8 +36,8 @@ function text(body: string, status: number, headers?: Record<string, string>): R
  * to @vercel/og's lowercase default instead of replacing it. No stale-while-revalidate: on a
  * once-a-day fetch it would serve yesterday's image.
  */
-function cacheHeaders(tzMinutes: number): Record<string, string> {
-  const ttl = secondsUntilNextMidnight(tzMinutes);
+function cacheHeaders(tzMinutes: number, maxTtl = Infinity): Record<string, string> {
+  const ttl = Math.min(secondsUntilNextMidnight(tzMinutes), maxTtl);
   return {
     "cache-control": "public, max-age=0, must-revalidate",
     "cdn-cache-control": `public, s-maxage=${ttl}`,
@@ -68,18 +68,24 @@ function loadWallpaperFonts(): Promise<WallpaperFont[]> {
 }
 
 /** Buffers the whole PNG so a satori throw becomes a catchable error instead of a truncated 200. */
-async function renderPng(tree: ReactElement, config: WallpaperConfig, fonts?: WallpaperFont[]): Promise<Response> {
+async function renderPng(tree: ReactElement, config: WallpaperConfig, fonts?: WallpaperFont[], maxTtl?: number): Promise<Response> {
   const png = await new ImageResponse(tree, { width: config.width, height: config.height, ...(fonts ? { fonts } : {}) }).arrayBuffer();
   return new Response(png, {
     status: 200,
-    headers: { "content-type": "image/png", ...cacheHeaders(config.tz) },
+    headers: { "content-type": "image/png", ...cacheHeaders(config.tz, maxTtl) },
   });
 }
 
-async function renderComposed(config: WallpaperConfig): Promise<Response> {
+/**
+ * A saved (`u=`) wallpaper keeps one URL while its layout changes, so it is cached only briefly: a change
+ * saved in the editor reaches the Shortcut within minutes instead of at midnight.
+ */
+const CLOUD_TTL_SECONDS = 300;
+
+async function renderComposed(config: WallpaperConfig, maxTtl?: number): Promise<Response> {
   const stats = computeLifeStats(config.birthday, config.life, Date.now(), config.tz);
   const bg = isBlobUrl(config.bg) ? await resolveBackground(config.bg) : config.bg;
-  return renderPng(<ComposedWallpaper config={{ ...config, bg }} stats={stats} />, config, await loadWallpaperFonts());
+  return renderPng(<ComposedWallpaper config={{ ...config, bg }} stats={stats} />, config, await loadWallpaperFonts(), maxTtl);
 }
 
 async function renderLegacy(config: WallpaperConfig): Promise<Response> {
@@ -119,7 +125,7 @@ export async function GET(req: NextRequest) {
       const config = await loadCloudConfig(id);
       if (!config) return text("No wallpaper saved under that id", 404, ERROR_CACHE);
       if (!config.birthday) return text("Saved wallpaper has no birthday", 400, ERROR_CACHE);
-      return await renderComposed(config);
+      return await renderComposed(config, CLOUD_TTL_SECONDS);
     }
 
     const encoded = searchParams.get("c");

@@ -1,6 +1,6 @@
 // `.ts` extension on purpose: this module and ./time.ts are loaded directly by
 // `node --test` (no bundler), which needs explicit extensions.
-import { DEFAULT_TZ_MINUTES, MAX_TZ_MINUTES, MIN_TZ_MINUTES, isBirthday } from "./time.ts";
+import { DEFAULT_TZ_MINUTES, MAX_TZ_MINUTES, MIN_TZ_MINUTES, isBirthday, isIsoDate } from "./time.ts";
 
 export function clamp(n: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, n));
@@ -16,12 +16,32 @@ export function num(v: unknown, fallback: number): number {
   return fallback;
 }
 
+function pick<T extends string>(value: unknown, allowed: readonly T[], fallback: T): T {
+  return typeof value === "string" && (allowed as readonly string[]).includes(value) ? (value as T) : fallback;
+}
+
+const HEX_RE = /^#[0-9a-fA-F]{6}$/;
+
+/** A `#rrggbb` colour, lower-cased, or "" when the value is not one. "" means "use the theme's colour". */
+export function hexOrEmpty(value: unknown): string {
+  return typeof value === "string" && HEX_RE.test(value) ? value.toLowerCase() : "";
+}
+
+/** A single line of user text: control characters and line breaks become spaces, then it is trimmed and cut. */
+export function cleanText(value: unknown, max: number): string {
+  if (typeof value !== "string") return "";
+  return Array.from(value.replace(/[\u0000-\u001f\u007f]+/g, " ").trim()).slice(0, max).join("");
+}
+
 export const WIDGET_IDS = [
   "daysLife",
   "gridLife",
   "daysYear",
   "gridYear",
   "daysWeek",
+  "today",
+  "countdown",
+  "text",
   "quote",
 ] as const;
 
@@ -35,6 +55,8 @@ export type WidgetVariant = {
 export type CatalogItem = {
   id: WidgetId;
   label: string;
+  /** One line for the AI guide and the piece picker. */
+  about: string;
   variants: WidgetVariant[];
 };
 
@@ -44,12 +66,23 @@ export type CatalogCategory = {
   items: CatalogItem[];
 };
 
+export const PIECE_ALIGNS = ["left", "center", "right"] as const;
+export type PieceAlign = (typeof PIECE_ALIGNS)[number];
+
 export type PlacedWidget = {
   id: WidgetId;
   variant: string;
+  /** Anchor point in % of the screen width: the piece's left edge, centre or right edge, per `align`. */
   x: number;
+  /** Top edge in % of the screen height. */
   y: number;
   z: number;
+  align: PieceAlign;
+  /** Scale, 1 = the design's own size. */
+  size: number;
+  /** `#rrggbb`, or "" for the theme's text colour. */
+  color: string;
+  opacity: number;
 };
 
 export type GlassLayer = {
@@ -70,7 +103,11 @@ export type IslandEdge = (typeof ISLAND_EDGES)[number];
 export type IslandLabel = (typeof ISLAND_LABELS)[number];
 export type IslandStyle = (typeof ISLAND_STYLES)[number];
 
-/** The island bar: one bar on a screen edge that holds every piece whose variant is `island`. */
+/** Pieces that can show as a ring or meter in the island bar. */
+export const ISLAND_ITEM_IDS = ["daysLife", "gridLife", "daysYear", "gridYear", "daysWeek"] as const;
+export type IslandItemId = (typeof ISLAND_ITEM_IDS)[number];
+
+/** The island bar: one bar on a screen edge with its own list of rings and meters. */
 export type IslandBar = {
   on: boolean;
   edge: IslandEdge;
@@ -80,10 +117,38 @@ export type IslandBar = {
   style: IslandStyle;
   /** Noise over the glass style, 0..1. */
   noise: number;
+  /** What the bar shows, in catalog order. Independent of the free pieces, so a number can be in both. */
+  items: IslandItemId[];
+  /** Also show the quote of the day as a pill. */
+  quote: boolean;
 };
 
-/** The variant id that moves a piece into the island bar. Every catalog item has it. */
-export const ISLAND_VARIANT = "island";
+export const THEME_IDS = ["midnight", "aurora", "ember", "mono", "paper", "forest", "sunset", "photo"] as const;
+export type ThemeId = (typeof THEME_IDS)[number];
+
+export const LOCK_WIDGET_ROWS = ["none", "top", "bottom"] as const;
+export type LockWidgetRow = (typeof LOCK_WIDGET_ROWS)[number];
+
+export const QUOTE_SOURCES = ["builtin", "mine", "mix"] as const;
+export const QUOTE_SHOWS = ["daily", "shuffle", "pin"] as const;
+export type QuoteSource = (typeof QUOTE_SOURCES)[number];
+export type QuoteShow = (typeof QUOTE_SHOWS)[number];
+export type UserQuote = { text: string; author: string };
+export type QuoteSettings = {
+  source: QuoteSource;
+  show: QuoteShow;
+  /** Index into `list` for `show: "pin"`. */
+  pin: number;
+  list: UserQuote[];
+};
+
+export const MAX_QUOTES = 20;
+export const MAX_QUOTE_CHARS = 140;
+export const MAX_AUTHOR_CHARS = 40;
+export const MAX_TEXT_CHARS = 60;
+export const MAX_COUNTDOWN_LABEL = 40;
+
+export type Countdown = { label: string; /** YYYY-MM-DD, or "" when unset. */ date: string };
 
 export type WallpaperConfig = {
   birthday: string;
@@ -92,12 +157,26 @@ export type WallpaperConfig = {
   tz: number;
   width: number;
   height: number;
+  theme: ThemeId;
+  /** `#rrggbb`, or "" for the theme's own accent. */
+  accent: string;
+  /** The uploaded photo (used by the `photo` theme), or a legacy demo id. */
   bg: string;
   bgScale: number;
   bgX: number;
   bgY: number;
+  /** Black wash over the photo, 0..0.7, so text stays readable. */
+  photoDim: number;
+  /** Soft shadow behind text pieces. */
+  textShadow: boolean;
+  /** Where the user's iOS lock-screen widget row sits. Only the editor uses it, to keep that area clear. */
+  lock: { widgets: LockWidgetRow };
   glass: GlassLayer;
   island: IslandBar;
+  quotes: QuoteSettings;
+  countdown: Countdown;
+  /** The "Your text" piece. */
+  text: string;
   widgets: PlacedWidget[];
 };
 
@@ -116,21 +195,21 @@ export const WIDGET_CATEGORIES: CatalogCategory[] = [
       {
         id: "daysLife",
         label: "Days left in life",
+        about: "How many days are left of the life expectancy.",
         variants: [
-          { id: "battery", label: "Battery" },
-          { id: "big", label: "Big number" },
-          { id: "stacked", label: "Stacked" },
-          { id: ISLAND_VARIANT, label: "Island" },
+          { id: "hero", label: "Hero" },
+          { id: "ring", label: "Ring" },
+          { id: "bar", label: "Bar" },
         ],
       },
       {
         id: "gridLife",
         label: "Life grid",
+        about: "One cell per year of life; lived years are filled.",
         variants: [
-          { id: "split", label: "Split circles" },
+          { id: "squares", label: "Squares" },
           { id: "dots", label: "Dots" },
-          { id: "bars", label: "Bars" },
-          { id: ISLAND_VARIANT, label: "Island" },
+          { id: "decades", label: "Decades" },
         ],
       },
     ],
@@ -142,21 +221,19 @@ export const WIDGET_CATEGORIES: CatalogCategory[] = [
       {
         id: "daysYear",
         label: "Days left this year",
+        about: "How much of the current year is left.",
         variants: [
-          { id: "sentence", label: "Sentence" },
-          { id: "big", label: "Big number" },
-          { id: "frac", label: "Fraction" },
-          { id: ISLAND_VARIANT, label: "Island" },
+          { id: "count", label: "Count" },
+          { id: "bar", label: "Bar" },
         ],
       },
       {
         id: "gridYear",
         label: "Year grid",
+        about: "Every day of the year as a cell (53 weeks x 7 days), or one bar per month.",
         variants: [
-          { id: "dots", label: "Dots" },
-          { id: "compact", label: "Compact" },
+          { id: "graph", label: "Graph" },
           { id: "months", label: "Months" },
-          { id: ISLAND_VARIANT, label: "Island" },
         ],
       },
     ],
@@ -168,11 +245,56 @@ export const WIDGET_CATEGORIES: CatalogCategory[] = [
       {
         id: "daysWeek",
         label: "Days left this week",
+        about: "The seven days of this week, Monday first.",
         variants: [
-          { id: "sentence", label: "Sentence" },
-          { id: "big", label: "Big number" },
-          { id: "pills", label: "Day pills" },
-          { id: ISLAND_VARIANT, label: "Island" },
+          { id: "pills", label: "Pills" },
+          { id: "dots", label: "Dots" },
+          { id: "count", label: "Count" },
+        ],
+      },
+    ],
+  },
+  {
+    id: "today",
+    label: "Today",
+    items: [
+      {
+        id: "today",
+        label: "Today",
+        about: "The weekday and date, with the day number of the year.",
+        variants: [
+          { id: "big", label: "Big day" },
+          { id: "compact", label: "Compact" },
+        ],
+      },
+    ],
+  },
+  {
+    id: "countdown",
+    label: "Countdown",
+    items: [
+      {
+        id: "countdown",
+        label: "Countdown",
+        about: "Days until a date you name (set `countdown.label` and `countdown.date`).",
+        variants: [
+          { id: "card", label: "Card" },
+          { id: "line", label: "Line" },
+        ],
+      },
+    ],
+  },
+  {
+    id: "text",
+    label: "Your text",
+    items: [
+      {
+        id: "text",
+        label: "Your text",
+        about: "Your own words (set `text`).",
+        variants: [
+          { id: "headline", label: "Headline" },
+          { id: "caps", label: "Small caps" },
         ],
       },
     ],
@@ -184,11 +306,11 @@ export const WIDGET_CATEGORIES: CatalogCategory[] = [
       {
         id: "quote",
         label: "Quote of the day",
+        about: "A quote that changes daily: built-in Stoic quotes, your own, or both.",
         variants: [
           { id: "classic", label: "Classic" },
           { id: "card", label: "Card" },
-          { id: "italic", label: "Italic" },
-          { id: ISLAND_VARIANT, label: "Island" },
+          { id: "minimal", label: "Minimal" },
         ],
       },
     ],
@@ -197,12 +319,25 @@ export const WIDGET_CATEGORIES: CatalogCategory[] = [
 
 export const WIDGET_CATALOG: CatalogItem[] = WIDGET_CATEGORIES.flatMap((c) => c.items);
 
-/** `src` is an opaque id kept for URL stability; both renderers paint the gradient, no file is loaded. */
+/** Designs from before the redesign, mapped to the closest new one so saved layouts and old links keep working. */
+const LEGACY_VARIANTS: Partial<Record<WidgetId, Record<string, string>>> = {
+  daysLife: { battery: "hero", big: "hero", stacked: "hero" },
+  gridLife: { split: "squares", bars: "decades" },
+  daysYear: { sentence: "count", big: "count", frac: "bar" },
+  gridYear: { dots: "graph", compact: "graph" },
+  daysWeek: { sentence: "count", big: "count" },
+  quote: { italic: "minimal" },
+};
+
+/** The variant id that, before the island bar had its own item list, moved a piece into the bar. */
+export const LEGACY_ISLAND_VARIANT = "island";
+
+/** Legacy demo ids. `src` is an opaque id kept for URL stability; old links still carry it in `bg`. */
 export const DEMO_BACKGROUNDS = [
-  { id: "night", label: "Night", src: "/demo/night.svg", from: "#070b14", to: "#24183a" },
-  { id: "ember", label: "Ember", src: "/demo/ember.svg", from: "#140805", to: "#6a2e14" },
-  { id: "forest", label: "Forest", src: "/demo/forest.svg", from: "#06140f", to: "#1c4a38" },
-  { id: "slate", label: "Slate", src: "/demo/slate.svg", from: "#0c1016", to: "#3a4658" },
+  { id: "night", label: "Night", src: "/demo/night.svg", theme: "midnight" },
+  { id: "ember", label: "Ember", src: "/demo/ember.svg", theme: "ember" },
+  { id: "forest", label: "Forest", src: "/demo/forest.svg", theme: "forest" },
+  { id: "slate", label: "Slate", src: "/demo/slate.svg", theme: "mono" },
 ] as const;
 
 export const SCREEN_PRESETS = [
@@ -216,6 +351,26 @@ export const SCREEN_PRESETS = [
 export const MIN_CANVAS = 200;
 export const MAX_CANVAS_WIDTH = 2000;
 export const MAX_CANVAS_HEIGHT = 4000;
+
+/**
+ * Careful areas of the iPhone lock screen, in % of the screen (measured from a real lock screen).
+ * iOS draws these over the wallpaper, so pieces should stay out of them. `widgetsBottom` is an estimate.
+ */
+export const SAFE_AREAS = {
+  date: { top: 9.2, bottom: 12.8 },
+  clock: { top: 13.6, bottom: 27.3 },
+  widgetsTop: { top: 28.1, bottom: 38.5 },
+  widgetsBottom: { top: 74.2, bottom: 84.6 },
+  buttons: { top: 86.5, bottom: 94.8, left: [10, 28], right: [72, 90] },
+} as const;
+
+/** The band, in % of the height, where pieces are free of the clock, the widget row and the bottom buttons. */
+export function freeBand(widgets: LockWidgetRow): { top: number; bottom: number } {
+  return {
+    top: widgets === "top" ? SAFE_AREAS.widgetsTop.bottom + 1.5 : SAFE_AREAS.clock.bottom + 1.5,
+    bottom: widgets === "bottom" ? SAFE_AREAS.widgetsBottom.top - 1 : SAFE_AREAS.buttons.top - 1,
+  };
+}
 
 /** Whole-hour offsets plus the common half/quarter-hour zones, in minutes east of UTC. */
 export const TZ_PRESETS: number[] = [
@@ -244,7 +399,7 @@ export const CLOUD_KEY_RE = /^[A-Za-z0-9_-]{12,80}$/;
 const BLOB_HOST_RE = /^https:\/\/[a-z0-9-]+\.public\.blob\.vercel-storage\.com\/[^\s?#]+$/i;
 
 export const DEFAULT_GLASS: GlassLayer = {
-  on: true,
+  on: false,
   x: 6,
   y: 34,
   w: 88,
@@ -261,7 +416,11 @@ export const DEFAULT_ISLAND: IslandBar = {
   label: "pct",
   style: "black",
   noise: 0.2,
+  items: [],
+  quote: false,
 };
+
+export const DEFAULT_QUOTES: QuoteSettings = { source: "builtin", show: "daily", pin: 0, list: [] };
 
 export function defaultVariant(id: WidgetId): string {
   return WIDGET_CATALOG.find((item) => item.id === id)?.variants[0]?.id ?? "default";
@@ -271,24 +430,36 @@ export function isValidVariant(id: WidgetId, variant: string): boolean {
   return WIDGET_CATALOG.find((item) => item.id === id)?.variants.some((v) => v.id === variant) ?? false;
 }
 
+/** A piece with every field filled in. */
+export function placed(id: WidgetId, patch: Partial<PlacedWidget> = {}): PlacedWidget {
+  return { id, variant: defaultVariant(id), x: 50, y: 40, z: 1, align: "center", size: 1, color: "", opacity: 1, ...patch };
+}
+
 export const DEFAULT_CONFIG: WallpaperConfig = {
   birthday: "",
   life: 80,
   tz: DEFAULT_TZ_MINUTES,
   width: 1170,
   height: 2532,
+  theme: "midnight",
+  accent: "",
   bg: "/demo/night.svg",
   bgScale: 1,
   bgX: 50,
   bgY: 50,
+  photoDim: 0.25,
+  textShadow: true,
+  lock: { widgets: "none" },
   glass: { ...DEFAULT_GLASS },
-  island: { ...DEFAULT_ISLAND },
+  island: { ...DEFAULT_ISLAND, items: [] },
+  quotes: { ...DEFAULT_QUOTES, list: [] },
+  countdown: { label: "", date: "" },
+  text: "",
   widgets: [
-    { id: "daysLife", variant: "battery", x: 8, y: 38, z: 1 },
-    { id: "gridLife", variant: "split", x: 20, y: 46, z: 2 },
-    { id: "quote", variant: "classic", x: 8, y: 58, z: 3 },
-    { id: "daysYear", variant: "sentence", x: 10, y: 70, z: 4 },
-    { id: "gridYear", variant: "dots", x: 28, y: 76, z: 5 },
+    placed("daysLife", { variant: "hero", y: 31, z: 1 }),
+    placed("gridLife", { variant: "squares", y: 44.5, z: 2 }),
+    placed("gridYear", { variant: "graph", y: 58.5, z: 3 }),
+    placed("quote", { variant: "classic", y: 70, z: 4 }),
   ],
 };
 
@@ -338,11 +509,14 @@ function normalizeGlass(raw: Partial<GlassLayer> | undefined): GlassLayer {
   };
 }
 
-function pick<T extends string>(value: unknown, allowed: readonly T[], fallback: T): T {
-  return typeof value === "string" && (allowed as readonly string[]).includes(value) ? (value as T) : fallback;
+function isIslandItem(value: unknown): value is IslandItemId {
+  return typeof value === "string" && (ISLAND_ITEM_IDS as readonly string[]).includes(value);
 }
 
-function normalizeIsland(raw: Partial<IslandBar> | undefined): IslandBar {
+/** `legacyItems`: pieces that an older layout put in the bar by giving them the `island` design. */
+function normalizeIsland(raw: Partial<IslandBar> | undefined, legacyItems: IslandItemId[], legacyQuote: boolean): IslandBar {
+  const listed = Array.isArray(raw?.items) ? raw.items.filter(isIslandItem) : [];
+  const wanted = new Set<IslandItemId>([...listed, ...legacyItems]);
   return {
     on: raw?.on === undefined ? DEFAULT_ISLAND.on : Boolean(raw.on),
     edge: pick(raw?.edge, ISLAND_EDGES, DEFAULT_ISLAND.edge),
@@ -350,9 +524,29 @@ function normalizeIsland(raw: Partial<IslandBar> | undefined): IslandBar {
     label: pick(raw?.label, ISLAND_LABELS, DEFAULT_ISLAND.label),
     style: pick(raw?.style, ISLAND_STYLES, DEFAULT_ISLAND.style),
     noise: clamp(num(raw?.noise, DEFAULT_ISLAND.noise), 0, 1),
+    items: ISLAND_ITEM_IDS.filter((id) => wanted.has(id)),
+    quote: Boolean(raw?.quote) || legacyQuote,
   };
 }
 
+function normalizeQuotes(raw: Partial<QuoteSettings> | undefined): QuoteSettings {
+  const list: UserQuote[] = [];
+  if (Array.isArray(raw?.list)) {
+    for (const item of raw.list) {
+      if (list.length >= MAX_QUOTES) break;
+      const text = cleanText((item as Partial<UserQuote> | null)?.text, MAX_QUOTE_CHARS);
+      if (text) list.push({ text, author: cleanText((item as Partial<UserQuote>).author, MAX_AUTHOR_CHARS) });
+    }
+  }
+  return {
+    source: pick(raw?.source, QUOTE_SOURCES, DEFAULT_QUOTES.source),
+    show: pick(raw?.show, QUOTE_SHOWS, DEFAULT_QUOTES.show),
+    pin: Math.round(clamp(num(raw?.pin, 0), 0, Math.max(0, list.length - 1))),
+    list,
+  };
+}
+
+/** Widgets as stored, minus any legacy `island` ones, which the caller moves into the island bar. */
 export function normalizeWidgets(raw: unknown): PlacedWidget[] {
   if (!Array.isArray(raw)) return DEFAULT_CONFIG.widgets.map((w) => ({ ...w }));
   const seen = new Set<WidgetId>();
@@ -360,36 +554,59 @@ export function normalizeWidgets(raw: unknown): PlacedWidget[] {
   for (const item of raw) {
     if (!item || typeof item !== "object" || !isWidgetId(item.id) || seen.has(item.id)) continue;
     seen.add(item.id);
-    const variant = typeof item.variant === "string" && isValidVariant(item.id, item.variant)
-      ? item.variant
-      : defaultVariant(item.id);
+    if (item.variant === LEGACY_ISLAND_VARIANT) continue;
+    const asked = typeof item.variant === "string" ? (LEGACY_VARIANTS[item.id as WidgetId]?.[item.variant] ?? item.variant) : "";
     widgets.push({
       id: item.id,
-      variant,
-      x: clamp(num(item.x, 0), 0, 95),
+      variant: isValidVariant(item.id, asked) ? asked : defaultVariant(item.id),
+      x: clamp(num(item.x, 0), 0, 100),
       y: clamp(num(item.y, 0), 0, 95),
       z: num(item.z, widgets.length + 1),
+      // Layouts from before `align` existed stored the left edge.
+      align: pick(item.align, PIECE_ALIGNS, "left"),
+      size: clamp(num(item.size, 1), 0.4, 2.5),
+      color: hexOrEmpty(item.color),
+      opacity: clamp(num(item.opacity, 1), 0.1, 1),
     });
   }
   return widgets;
+}
+
+function legacyIslandIds(raw: unknown): WidgetId[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((item) => item && typeof item === "object" && isWidgetId(item.id) && item.variant === LEGACY_ISLAND_VARIANT)
+    .map((item) => item.id as WidgetId);
 }
 
 /** Coerce anything JSON-shaped into a valid config. Never throws. An invalid birthday becomes "". */
 export function normalizeConfig(parsed: Partial<WallpaperConfig> | null | undefined): WallpaperConfig {
   const p = parsed && typeof parsed === "object" ? parsed : {};
   const bg = typeof p.bg === "string" && isBgPath(p.bg) ? p.bg : DEFAULT_CONFIG.bg;
+  // A layout from before themes existed says what it looks like only through `bg`.
+  const impliedTheme: ThemeId = isBlobUrl(bg) ? "photo" : (DEMO_BACKGROUNDS.find((d) => d.src === bg)?.theme ?? DEFAULT_CONFIG.theme);
+  const legacy = legacyIslandIds(p.widgets);
+  const countdownDate = typeof p.countdown?.date === "string" && isIsoDate(p.countdown.date) ? p.countdown.date : "";
   return {
     birthday: typeof p.birthday === "string" && isBirthday(p.birthday) ? p.birthday : "",
     life: Math.round(clamp(num(p.life, DEFAULT_CONFIG.life), 1, 120)),
     tz: Math.round(clamp(num(p.tz, DEFAULT_TZ_MINUTES), MIN_TZ_MINUTES, MAX_TZ_MINUTES)),
     width: Math.round(clamp(num(p.width, DEFAULT_CONFIG.width), MIN_CANVAS, MAX_CANVAS_WIDTH)),
     height: Math.round(clamp(num(p.height, DEFAULT_CONFIG.height), MIN_CANVAS, MAX_CANVAS_HEIGHT)),
+    theme: pick(p.theme, THEME_IDS, impliedTheme),
+    accent: hexOrEmpty(p.accent),
     bg,
     bgScale: clamp(num(p.bgScale, 1), 1, 3),
     bgX: clamp(num(p.bgX, 50), 0, 100),
     bgY: clamp(num(p.bgY, 50), 0, 100),
+    photoDim: clamp(num(p.photoDim, DEFAULT_CONFIG.photoDim), 0, 0.7),
+    textShadow: p.textShadow === undefined ? DEFAULT_CONFIG.textShadow : Boolean(p.textShadow),
+    lock: { widgets: pick(p.lock?.widgets, LOCK_WIDGET_ROWS, "none") },
     glass: normalizeGlass(p.glass),
-    island: normalizeIsland(p.island),
+    island: normalizeIsland(p.island, legacy.filter(isIslandItem), legacy.includes("quote")),
+    quotes: normalizeQuotes(p.quotes),
+    countdown: { label: cleanText(p.countdown?.label, MAX_COUNTDOWN_LABEL), date: countdownDate },
+    text: cleanText(p.text, MAX_TEXT_CHARS),
     widgets: normalizeWidgets(p.widgets),
   };
 }

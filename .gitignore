@@ -40,3 +40,8 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# design mockups that embed a third-party image
+/design/assets/
+/design/stage2-wallpaper-match.figcraft
+/design/png-stage2/08*

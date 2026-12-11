@@ -30,14 +30,14 @@ function LinkRow({ label, value, badge, helper }: LinkRowProps) {
   return (
     <div>
       <div className="mb-1.5 flex items-center gap-2">
-        <span className="text-xs font-medium text-neutral-400">{label}</span>
+        <span className="text-xs font-medium text-zinc-500">{label}</span>
         {badge ? (
-          <span className="rounded-md bg-orange-500/15 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-orange-300">
+          <span className="rounded-md bg-blue-50 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-blue-700">
             {badge}
           </span>
         ) : null}
       </div>
-      <div className="flex items-center gap-1 rounded-xl border border-neutral-800 bg-neutral-950 p-1 pl-3">
+      <div className="flex items-center gap-1 rounded-xl border border-zinc-200 bg-zinc-100/70 p-1 pl-3">
         <input
           ref={inputRef}
           type="text"
@@ -45,7 +45,7 @@ function LinkRow({ label, value, badge, helper }: LinkRowProps) {
           aria-label={label}
           value={value}
           onFocus={(e) => e.currentTarget.select()}
-          className="min-w-0 flex-1 bg-transparent py-1.5 font-mono text-xs text-neutral-300 outline-none"
+          className="min-w-0 flex-1 bg-transparent py-1.5 font-mono text-xs text-zinc-700 outline-none"
         />
         <button
           type="button"
@@ -55,7 +55,7 @@ function LinkRow({ label, value, badge, helper }: LinkRowProps) {
           {state === "copied" ? "Copied ✓" : "Copy"}
         </button>
       </div>
-      {state === "manual" ? <p className="mt-1 text-xs text-amber-400">Select and copy manually</p> : null}
+      {state === "manual" ? <p className="mt-1 text-xs text-amber-600">Select and copy manually</p> : null}
       {helper ? <Hint className="mt-1.5">{helper}</Hint> : null}
     </div>
   );
@@ -120,7 +120,7 @@ export default function LinksPanel({ origin, config, cloud, canShare, apiKey }: 
             helper="Works without cloud. Changes need re-pasting into the Shortcut."
           />
 
-          <p className="rounded-xl border border-amber-900/60 bg-amber-950/30 px-3 py-2.5 text-xs leading-relaxed text-amber-300/90">
+          <p className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs leading-relaxed text-amber-800">
             These links contain your birthday{apiKey ? " and this site's access key" : ""}. Share the wallpaper link only
             with people you trust.
           </p>
@@ -134,16 +134,16 @@ export default function LinksPanel({ origin, config, cloud, canShare, apiKey }: 
       <details
         open={stepsOpen}
         onToggle={(e) => setStepsOpen(e.currentTarget.open)}
-        className="group rounded-2xl border border-neutral-800 bg-neutral-900/70 p-4"
+        className="group rounded-2xl border border-zinc-200 bg-white p-4"
       >
-        <summary className="flex cursor-pointer list-none items-center justify-between text-sm font-semibold text-neutral-100">
+        <summary className="flex cursor-pointer list-none items-center justify-between text-sm font-semibold text-zinc-900">
           Set up the iOS Shortcut
-          <span aria-hidden className="text-neutral-500 transition group-open:rotate-180">⌄</span>
+          <span aria-hidden className="text-zinc-400 transition group-open:rotate-180">⌄</span>
         </summary>
         <ol className="mt-4 space-y-3">
           {SHORTCUT_STEPS.map((step, i) => (
-            <li key={step} className="flex gap-3 text-xs leading-relaxed text-neutral-300">
-              <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-neutral-700 bg-neutral-900 text-[11px] font-semibold text-orange-300">
+            <li key={step} className="flex gap-3 text-xs leading-relaxed text-zinc-600">
+              <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-zinc-200 bg-zinc-100 text-[11px] font-semibold text-zinc-900">
                 {i + 1}
               </span>
               <span>{step}</span>

@@ -1,16 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { DEFAULT_CONFIG, DEFAULT_ISLAND, ISLAND_VARIANT, WIDGET_CATALOG, isValidVariant, normalizeConfig, type PlacedWidget } from "./config.ts";
-import {
-  arcPath,
-  edgeBarLayout,
-  edgeBarPath,
-  islandHasQuote,
-  islandItem,
-  islandWidgets,
-  posFromPointer,
-  topPillCenter,
-} from "./island-geometry.ts";
+import { DEFAULT_CONFIG, DEFAULT_ISLAND, normalizeConfig } from "./config.ts";
+import { arcPath, edgeBarLayout, edgeBarPath, islandItem, islandItems, posFromPointer, topPillCenter } from "./island-geometry.ts";
 import type { LifeStats } from "./time.ts";
 
 const STATS: LifeStats = {
@@ -24,22 +15,17 @@ const STATS: LifeStats = {
   daysLeftThisYear: 21,
   daysLeftThisWeek: 4,
   weekDayIndex: 3,
+  today: "2026-12-11",
 };
 
-const w = (id: PlacedWidget["id"], variant: string): PlacedWidget => ({ id, variant, x: 10, y: 10, z: 1 });
-
 describe("island config", () => {
-  it("gives every catalog item an Island variant", () => {
-    for (const item of WIDGET_CATALOG) assert.ok(isValidVariant(item.id, ISLAND_VARIANT), item.id);
-  });
-
   it("fills in the island bar for old configs", () => {
     assert.deepEqual(normalizeConfig({}).island, DEFAULT_ISLAND);
     assert.notEqual(normalizeConfig({}).island, DEFAULT_CONFIG.island);
   });
 
   it("repairs bad island values", () => {
-    const raw = { island: { on: 0, edge: "middle", pos: 140, label: "x", style: "neon", noise: -1 } };
+    const raw = { island: { on: 0, edge: "middle", pos: 140, label: "x", style: "neon", noise: -1, items: ["quote", "daysWeek", 7], quote: 1 } };
     assert.deepEqual(normalizeConfig(raw as never).island, {
       on: false,
       edge: DEFAULT_ISLAND.edge,
@@ -47,26 +33,33 @@ describe("island config", () => {
       label: DEFAULT_ISLAND.label,
       style: DEFAULT_ISLAND.style,
       noise: 0,
+      items: ["daysWeek"],
+      quote: true,
     });
   });
 
-  it("keeps valid island values", () => {
-    const island = { on: true, edge: "bottom", pos: 30, label: "days", style: "glass", noise: 0.5 } as const;
-    assert.deepEqual(normalizeConfig({ island }).island, island);
+  it("keeps items in catalog order", () => {
+    const c = normalizeConfig({ island: { ...DEFAULT_ISLAND, items: ["daysWeek", "daysLife"] } });
+    assert.deepEqual(c.island.items, ["daysLife", "daysWeek"]);
   });
 
-  it("keeps the island variant on widgets", () => {
-    const c = normalizeConfig({ widgets: [w("daysLife", ISLAND_VARIANT)] });
-    assert.equal(c.widgets[0].variant, ISLAND_VARIANT);
+  it("moves pieces that used the old island design into the bar", () => {
+    const widgets = [
+      { id: "daysLife", variant: "island", x: 1, y: 1, z: 1 },
+      { id: "quote", variant: "island", x: 1, y: 1, z: 2 },
+      { id: "daysYear", variant: "big", x: 1, y: 1, z: 3 },
+    ];
+    const c = normalizeConfig({ widgets } as never);
+    assert.deepEqual(c.island.items, ["daysLife"]);
+    assert.equal(c.island.quote, true);
+    assert.deepEqual(c.widgets.map((w) => `${w.id}:${w.variant}`), ["daysYear:count"]);
   });
 });
 
 describe("island items", () => {
-  it("lists island pieces in catalog order, without the quote", () => {
-    const widgets = [w("daysWeek", ISLAND_VARIANT), w("quote", ISLAND_VARIANT), w("daysLife", ISLAND_VARIANT), w("daysYear", "big")];
-    assert.deepEqual(islandWidgets(widgets).map((x) => x.id), ["daysLife", "daysWeek"]);
-    assert.equal(islandHasQuote(widgets), true);
-    assert.equal(islandHasQuote([w("quote", "card")]), false);
+  it("builds the bar's items from its own list", () => {
+    const items = islandItems({ ...DEFAULT_ISLAND, items: ["daysLife", "gridYear"] }, STATS);
+    assert.deepEqual(items.map((i) => `${i.id}:${i.kind}`), ["daysLife:ring", "gridYear:meter"]);
   });
 
   it("labels rings with % used, days left or nothing", () => {
@@ -79,7 +72,6 @@ describe("island items", () => {
 
   it("makes meters for the grids", () => {
     const life = islandItem("gridLife", STATS, "days");
-    assert.equal(life?.kind, "meter");
     assert.ok(life?.kind === "meter" && life.segments === 8 && life.filled === 3.2);
     assert.equal(life?.label, "48y");
     const year = islandItem("gridYear", STATS, "pct");

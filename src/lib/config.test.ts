@@ -130,7 +130,7 @@ describe("normalizeConfig", () => {
     assert.equal(c.glass.y, 0);
     assert.equal(c.glass.radius, 0);
     assert.equal(c.glass.noise, 0);
-    assert.deepEqual(c.widgets, [{ id: "quote", variant: "card", x: 0, y: 0, z: 0 }]);
+    assert.deepEqual(c.widgets, [{ id: "quote", variant: "card", x: 0, y: 0, z: 0, align: "left", size: 1, color: "", opacity: 1 }]);
   });
 
   it("keeps zeros that arrive as strings", () => {
@@ -158,8 +158,8 @@ describe("normalizeConfig", () => {
     assert.equal(c.bgScale, 3);
     assert.equal(c.bgX, 100);
     assert.equal(c.bgY, 0);
-    assert.deepEqual(c.glass, { on: true, x: 90, y: 0, w: 100, h: 8, radius: 120, opacity: 0.9, noise: 1 });
-    assert.equal(c.widgets[0].x, 95);
+    assert.deepEqual(c.glass, { on: false, x: 90, y: 0, w: 100, h: 8, radius: 120, opacity: 0.9, noise: 1 });
+    assert.equal(c.widgets[0].x, 100);
     assert.equal(c.widgets[0].y, 0);
   });
 
@@ -209,9 +209,9 @@ describe("normalizeConfig", () => {
   });
 
   describe("glass.on", () => {
-    it("defaults to true", () => {
-      assert.equal(normalizeConfig({}).glass.on, true);
-      assert.equal(normalizeConfig(loose({ glass: {} })).glass.on, true);
+    it("defaults to off (the redesigned default layout has no glass)", () => {
+      assert.equal(normalizeConfig({}).glass.on, false);
+      assert.equal(normalizeConfig(loose({ glass: {} })).glass.on, false);
     });
 
     it("honours false and coerces other values", () => {
@@ -245,8 +245,8 @@ describe("normalizeConfig", () => {
         { id: "gridYear", variant: "months", x: 30, y: 40, z: 9 },
       ]);
       assert.deepEqual(widgets, [
-        { id: "quote", variant: "classic", x: 10, y: 20, z: 1 },
-        { id: "gridYear", variant: "months", x: 30, y: 40, z: 9 },
+        { id: "quote", variant: "classic", x: 10, y: 20, z: 1, align: "left", size: 1, color: "", opacity: 1 },
+        { id: "gridYear", variant: "months", x: 30, y: 40, z: 9, align: "left", size: 1, color: "", opacity: 1 },
       ]);
     });
 
@@ -291,8 +291,8 @@ describe("encodeConfig / decodeConfig", () => {
       bgScale: 7,
       glass: { ...DEFAULT_GLASS, on: false, radius: 0, x: 0, w: 500 },
       widgets: [
-        { id: "quote", variant: "nope", x: 120, y: -4, z: 2 },
-        { id: "quote", variant: "card", x: 1, y: 1, z: 3 },
+        { id: "quote", variant: "nope", x: 120, y: -4, z: 2, align: "left", size: 1, color: "", opacity: 1 },
+        { id: "quote", variant: "card", x: 1, y: 1, z: 3, align: "left", size: 1, color: "", opacity: 1 },
       ],
     };
     assert.deepEqual(decodeConfig(encodeConfig(raw)), normalizeConfig(raw));
@@ -500,8 +500,8 @@ describe("URL builders", () => {
 
 describe("catalog helpers", () => {
   it("defaultVariant is the first listed variant", () => {
-    assert.equal(defaultVariant("gridLife"), "split");
-    assert.equal(defaultVariant("daysWeek"), "sentence");
+    assert.equal(defaultVariant("gridLife"), "squares");
+    assert.equal(defaultVariant("daysWeek"), "pills");
   });
 
   it("isValidVariant checks the catalog", () => {

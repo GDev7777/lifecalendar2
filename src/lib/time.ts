@@ -10,6 +10,8 @@ export type LifeStats = {
   daysLeftThisYear: number;
   daysLeftThisWeek: number;
   weekDayIndex: number;
+  /** Today's local date, YYYY-MM-DD, in the configured zone. */
+  today: string;
 };
 
 /** Minutes east of UTC. 420 = GMT+7 (Asia/Bangkok), the original hardcoded rollover. */
@@ -93,5 +95,31 @@ export function computeLifeStats(
     daysLeftThisYear,
     daysLeftThisWeek,
     weekDayIndex: mondayBased,
+    today: now.toISOString().slice(0, 10),
   };
+}
+
+/** Whole days from one YYYY-MM-DD date to another; negative when `to` is earlier. NaN for unreadable input. */
+export function daysBetween(from: string, to: string): number {
+  return Math.round((Date.parse(to) - Date.parse(from)) / MS_PER_DAY);
+}
+
+export const WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"] as const;
+export const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"] as const;
+
+/** Calendar parts of a YYYY-MM-DD date, without going through the machine's time zone. */
+export function dateParts(date: string): { year: number; month: number; day: number } {
+  const [year, month, day] = date.split("-").map(Number);
+  return { year: year || 1970, month: clampInt(month, 1, 12) - 1, day: clampInt(day, 1, 31) };
+}
+
+function clampInt(n: number, min: number, max: number): number {
+  return Number.isFinite(n) ? Math.min(max, Math.max(min, Math.round(n))) : min;
+}
+
+/** A real calendar date as YYYY-MM-DD, past or future (unlike `isBirthday`, which rejects the future). */
+export function isIsoDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const t = Date.parse(value);
+  return Number.isFinite(t) && new Date(t).toISOString().slice(0, 10) === value;
 }

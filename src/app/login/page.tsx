@@ -12,22 +12,21 @@ export default async function LoginPage({ searchParams }: Props) {
 
   return (
     <main
-      className="flex min-h-screen items-center justify-center bg-neutral-950 px-4 text-neutral-100"
-      style={{ backgroundImage: "radial-gradient(ellipse at 50% 0%, rgba(249,115,22,0.16), transparent 60%)" }}
+      className="flex min-h-screen items-center justify-center bg-zinc-100 px-4 text-zinc-900"
     >
-      <div className="w-full max-w-sm rounded-3xl border border-neutral-800 bg-neutral-900/80 p-6 shadow-2xl">
+      <div className="w-full max-w-sm rounded-3xl border border-zinc-200 bg-white p-6 shadow-xl">
         <header className="flex items-center gap-3">
           <Logo size={36} />
           <div>
-            <p className="text-[11px] font-semibold tracking-[0.2em] text-orange-400 uppercase">Life Calendar</p>
+            <p className="text-[11px] font-semibold tracking-[0.2em] text-zinc-400 uppercase">Life Calendar</p>
             <h1 className="text-lg leading-tight font-semibold">Log in to edit</h1>
           </div>
         </header>
-        <p className="mt-4 text-sm text-neutral-400">This editor is private. Enter the site password.</p>
+        <p className="mt-4 text-sm text-zinc-500">This editor is private. Enter the site password.</p>
         <form method="post" action="/api/login" className="mt-5 space-y-3">
           <input type="hidden" name="next" value={next} />
           <label className="block">
-            <span className="mb-1.5 block text-xs font-medium text-neutral-400">Password</span>
+            <span className="mb-1.5 block text-xs font-medium text-zinc-500">Password</span>
             <input
               type="password"
               name="password"
@@ -35,15 +34,15 @@ export default async function LoginPage({ searchParams }: Props) {
               autoFocus
               autoComplete="current-password"
               aria-invalid={failed || undefined}
-              className={`${inputClass} ${failed ? "border-red-400" : ""}`}
+              className={`${inputClass} ${failed ? "border-red-500" : ""}`}
             />
           </label>
-          {failed ? <p className="text-sm text-red-400">Wrong password.</p> : null}
+          {failed ? <p className="text-sm text-red-600">Wrong password.</p> : null}
           <button type="submit" className={buttonClass("primary", "w-full py-3")}>
             Log in
           </button>
         </form>
-        <p className="mt-5 text-center text-xs text-neutral-500">Your wallpaper link keeps working without logging in.</p>
+        <p className="mt-5 text-center text-xs text-zinc-400">Your wallpaper link keeps working without logging in.</p>
       </div>
     </main>
   );

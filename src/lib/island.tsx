@@ -3,16 +3,13 @@ import type { IslandStyle, WallpaperConfig } from "./config";
 import {
   arcPath,
   edgeBarLayout,
-  islandHasQuote,
-  islandItem,
+  islandItems,
   islandMetrics,
-  islandWidgets,
   topPillCenter,
   type EdgeBarLayout,
   type IslandItem,
 } from "./island-geometry";
 import { NOISE_URI } from "./noise";
-import { quoteOfTheDay } from "./quotes";
 import type { LifeStats } from "./time";
 
 /**
@@ -208,6 +205,8 @@ type IslandProps = {
   config: WallpaperConfig;
   stats: LifeStats;
   mode: Mode;
+  /** The quote of the day, for the quote pill. */
+  quote: string;
   /** PNG only: the background, re-drawn and blurred under a glass bar. Leave out on a flat colour or gradient. */
   background?: ReactNode;
   /** Preview only: makes the bar draggable and outlines it when selected. */
@@ -381,10 +380,9 @@ function TopPill({ config, items, mode, interactive }: IslandProps & { items: Is
   );
 }
 
-function QuotePill({ config, stats, mode, below }: IslandProps & { below: number | null }) {
+function QuotePill({ config, mode, quote, below }: IslandProps & { below: number | null }) {
   const { island } = config;
   const palette = PALETTE[island.style];
-  const q = quoteOfTheDay(stats.currentOngoingDayIndex);
   const m = islandMetrics(config.width, island.edge);
   const font = Math.round(config.width * 0.028);
   const place: CSSProperties =
@@ -410,7 +408,7 @@ function QuotePill({ config, stats, mode, below }: IslandProps & { below: number
       >
         {island.style === "glass" && island.noise > 0 ? <div style={noiseLayer(mode, island.noise)} /> : null}
         <div style={{ display: "flex", fontSize: font * 1.6, color: palette.label, lineHeight: 1, marginRight: font * 0.5 }}>“</div>
-        <div style={{ display: "flex", fontSize: font, color: palette.label, lineHeight: 1.35 }}>{q.text}</div>
+        <div style={{ display: "flex", fontSize: font, color: palette.label, lineHeight: 1.35 }}>{quote}</div>
       </div>
     </div>
   );
@@ -421,10 +419,8 @@ export function IslandLayer(props: IslandProps) {
   const { config, stats } = props;
   const { island } = config;
   if (!island.on) return null;
-  const items = islandWidgets(config.widgets)
-    .map((w) => islandItem(w.id, stats, island.label))
-    .filter((item): item is IslandItem => item !== null);
-  const quote = islandHasQuote(config.widgets);
+  const items = islandItems(island, stats);
+  const quote = island.quote;
   if (!items.length && !quote) return null;
 
   const topBelow =

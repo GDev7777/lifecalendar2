@@ -70,3 +70,24 @@ export function quoteOfTheDay(dayIndex: number): Quote {
   const i = ((dayIndex % QUOTES.length) + QUOTES.length) % QUOTES.length;
   return QUOTES[i];
 }
+
+/** Settings shape, kept structural so this file needs no import from ./config. */
+type QuotePick = { source: "builtin" | "mine" | "mix"; show: "daily" | "shuffle" | "pin"; pin: number; list: Quote[] };
+
+/** A small integer hash, so "shuffle" is stable for a whole day but jumps around between days. */
+function scramble(n: number): number {
+  let x = (n + 0x9e3779b9) | 0;
+  x = Math.imul(x ^ (x >>> 16), 0x85ebca6b);
+  x = Math.imul(x ^ (x >>> 13), 0xc2b2ae35);
+  return (x ^ (x >>> 16)) >>> 0;
+}
+
+/** The quote for a day, from the built-in set, the user's own, or both. Falls back to built-in when the user has none. */
+export function pickQuote(settings: QuotePick, dayIndex: number): Quote {
+  const mine = settings.list;
+  const pool = settings.source === "mine" && mine.length ? mine : settings.source === "mix" && mine.length ? [...mine, ...QUOTES] : settings.source === "builtin" ? QUOTES : QUOTES;
+  if (settings.show === "pin" && mine[settings.pin]) return mine[settings.pin];
+  const n = pool.length;
+  const i = settings.show === "shuffle" ? scramble(dayIndex) % n : ((dayIndex % n) + n) % n;
+  return pool[i];
+}

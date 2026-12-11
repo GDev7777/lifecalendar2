@@ -46,9 +46,30 @@ function cacheHeaders(tzMinutes: number): Record<string, string> {
   };
 }
 
+type WallpaperFont = { name: string; data: ArrayBuffer; weight: 400 | 600; style: "normal" };
+
+// The composed wallpaper draws with Geist Regular and SemiBold, the same two files the editor preview loads.
+// Fetched once per instance; a failed fetch is retried on the next request instead of being cached.
+let wallpaperFonts: Promise<WallpaperFont[]> | null = null;
+function loadWallpaperFonts(): Promise<WallpaperFont[]> {
+  wallpaperFonts ??= Promise.all([
+    fetch(new URL("../../../../public/fonts/Geist-Regular.ttf", import.meta.url)).then((r) => r.arrayBuffer()),
+    fetch(new URL("../../../../public/fonts/Geist-SemiBold.ttf", import.meta.url)).then((r) => r.arrayBuffer()),
+  ])
+    .then(([regular, semiBold]): WallpaperFont[] => [
+      { name: "Geist", data: regular, weight: 400, style: "normal" },
+      { name: "Geist", data: semiBold, weight: 600, style: "normal" },
+    ])
+    .catch((err: unknown) => {
+      wallpaperFonts = null;
+      throw err;
+    });
+  return wallpaperFonts;
+}
+
 /** Buffers the whole PNG so a satori throw becomes a catchable error instead of a truncated 200. */
-async function renderPng(tree: ReactElement, config: WallpaperConfig): Promise<Response> {
-  const png = await new ImageResponse(tree, { width: config.width, height: config.height }).arrayBuffer();
+async function renderPng(tree: ReactElement, config: WallpaperConfig, fonts?: WallpaperFont[]): Promise<Response> {
+  const png = await new ImageResponse(tree, { width: config.width, height: config.height, ...(fonts ? { fonts } : {}) }).arrayBuffer();
   return new Response(png, {
     status: 200,
     headers: { "content-type": "image/png", ...cacheHeaders(config.tz) },
@@ -58,7 +79,7 @@ async function renderPng(tree: ReactElement, config: WallpaperConfig): Promise<R
 async function renderComposed(config: WallpaperConfig): Promise<Response> {
   const stats = computeLifeStats(config.birthday, config.life, Date.now(), config.tz);
   const bg = isBlobUrl(config.bg) ? await resolveBackground(config.bg) : config.bg;
-  return renderPng(<ComposedWallpaper config={{ ...config, bg }} stats={stats} />, config);
+  return renderPng(<ComposedWallpaper config={{ ...config, bg }} stats={stats} />, config, await loadWallpaperFonts());
 }
 
 async function renderLegacy(config: WallpaperConfig): Promise<Response> {

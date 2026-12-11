@@ -1,6 +1,6 @@
 // Pure layout maths for the island bar, shared by the PNG renderer and the editor preview.
 // `.ts` imports on purpose: `node --test` loads this file directly (no bundler).
-import { clamp, ISLAND_VARIANT, WIDGET_IDS, type IslandBar, type IslandLabel, type PlacedWidget, type WidgetId } from "./config.ts";
+import { clamp, type IslandBar, type IslandLabel, type WidgetId } from "./config.ts";
 import type { LifeStats } from "./time.ts";
 
 export const ISLAND_COLORS = { life: "#f97316", year: "#4ade80", week: "#facc15" } as const;
@@ -9,13 +9,9 @@ export type IslandItem =
   | { id: WidgetId; kind: "ring"; icon: "life" | "year" | "week"; color: string; frac: number; label: string }
   | { id: WidgetId; kind: "meter"; color: string; segments: number; filled: number; label: string };
 
-/** Pieces that sit in the bar itself, in catalog order. The quote is a separate pill (see `islandHasQuote`). */
-export function islandWidgets(widgets: PlacedWidget[]): PlacedWidget[] {
-  return WIDGET_IDS.flatMap((id) => widgets.filter((w) => w.id === id && w.id !== "quote" && w.variant === ISLAND_VARIANT));
-}
-
-export function islandHasQuote(widgets: PlacedWidget[]): boolean {
-  return widgets.some((w) => w.id === "quote" && w.variant === ISLAND_VARIANT);
+/** The rings and meters the bar shows, in the bar's own (catalog) order. */
+export function islandItems(island: IslandBar, stats: LifeStats): IslandItem[] {
+  return island.items.map((id) => islandItem(id, stats, island.label)).filter((item): item is IslandItem => item !== null);
 }
 
 function pct(frac: number): string {

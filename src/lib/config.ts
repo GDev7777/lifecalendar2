@@ -33,6 +33,22 @@ export function cleanText(value: unknown, max: number): string {
   return Array.from(value.replace(/[\u0000-\u001f\u007f]+/g, " ").trim()).slice(0, max).join("");
 }
 
+export const MAX_QUOTE_LINES = 6;
+
+/**
+ * A quote, which may run over several lines: line breaks are kept (up to `MAX_QUOTE_LINES`, blank lines
+ * dropped), every other control character becomes a space, and the whole is cut to `max` characters.
+ */
+export function cleanQuoteText(value: unknown, max: number): string {
+  if (typeof value !== "string") return "";
+  const lines = value
+    .split(/\r\n|\r|\n/)
+    .map((line) => line.replace(/ *[\u0000-\u001f\u007f]+ */g, " ").trim())
+    .filter(Boolean);
+  const kept = lines.length > MAX_QUOTE_LINES ? [...lines.slice(0, MAX_QUOTE_LINES - 1), lines.slice(MAX_QUOTE_LINES - 1).join(" ")] : lines;
+  return Array.from(kept.join("\n")).slice(0, max).join("").trim();
+}
+
 export const WIDGET_IDS = [
   "daysLife",
   "gridLife",
@@ -607,7 +623,7 @@ function normalizeQuotes(raw: Partial<QuoteSettings> | undefined): QuoteSettings
   if (Array.isArray(raw?.list)) {
     for (const item of raw.list) {
       if (list.length >= MAX_QUOTES) break;
-      const text = cleanText((item as Partial<UserQuote> | null)?.text, MAX_QUOTE_CHARS);
+      const text = cleanQuoteText((item as Partial<UserQuote> | null)?.text, MAX_QUOTE_CHARS);
       if (text) list.push({ text, author: cleanText((item as Partial<UserQuote>).author, MAX_AUTHOR_CHARS) });
     }
   }

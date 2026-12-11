@@ -113,3 +113,25 @@ describe("new settings in configs and instructions", () => {
     assert.ok(old.ok && old.config.goals[0].label === "Trip" && old.config.goals[0].date === "2027-05-01");
   });
 });
+
+describe("quote line breaks", () => {
+  it("keeps the lines the user typed and tidies the rest", async () => {
+    const { cleanQuoteText, MAX_QUOTE_LINES } = await import("./config.ts");
+    const { quoteLines } = await import("./quotes.ts");
+    assert.equal(cleanQuoteText("You can\r\n*Re*st | *Re*set  \n\n\tRefocus\u0007 |", 140), "You can\n*Re*st | *Re*set\nRefocus |");
+    assert.equal(cleanQuoteText("a\nb\nc\nd\ne\nf\ng\nh", 140).split("\n").length, MAX_QUOTE_LINES);
+    assert.equal(cleanQuoteText("a\nb\nc\nd\ne\nf\ng\nh", 140).split("\n").at(-1), "f g h");
+    assert.equal(cleanQuoteText("abc\n", 4), "abc");
+    assert.deepEqual(quoteLines("one\n two \n"), ["one", "two"]);
+    assert.equal(plainQuote("You can\n*Re*st | *Re*set"), "You can Rest | Reset");
+  });
+
+  it("survives saving, the wallpaper link and the layout instruction", () => {
+    const quotes = { source: "mine" as const, show: "pin" as const, pin: 0, list: [{ text: "You can\n*Re*st | *Re*set", author: "" }] };
+    const config = normalizeConfig({ ...DEFAULT_CONFIG, birthday: "1994-01-01", quotes });
+    assert.equal(config.quotes.list[0].text, "You can\n*Re*st | *Re*set");
+    assert.equal(decodeConfig(encodeConfig(config))?.quotes.list[0].text, "You can\n*Re*st | *Re*set");
+    const back = parseInstruction(JSON.stringify(toInstruction(config)), DEFAULT_CONFIG);
+    assert.ok(back.ok && back.config.quotes.list[0].text === "You can\n*Re*st | *Re*set");
+  });
+});

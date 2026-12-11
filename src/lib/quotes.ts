@@ -108,9 +108,15 @@ export function emphasisRuns(text: string): QuoteRun[] {
   return runs;
 }
 
-/** The quote without its emphasis stars, for places that draw plain text. */
+/** The quote without its emphasis stars and on one line, for places that draw plain text. */
 export function plainQuote(text: string): string {
-  return emphasisRuns(text).map((r) => r.text).join("");
+  return quoteLines(text).map((line) => emphasisRuns(line).map((r) => r.text).join("")).join(" ");
+}
+
+/** The lines the user typed. Stars pair up within a line, never across a line break. */
+export function quoteLines(text: string): string[] {
+  const lines = text.split("\n").map((line) => line.trim()).filter(Boolean);
+  return lines.length ? lines : [""];
 }
 
 /** Words of a quote, each a list of runs, so "*hard thing*." keeps its full stop attached. */

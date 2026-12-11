@@ -1,7 +1,7 @@
 import type { CSSProperties, ReactNode } from "react";
 import { goalIndex, type Goal, type PieceAlign, type QuoteStyle, type RingSettings, type WidgetId } from "./config";
 import { arcBetween } from "./island-geometry";
-import { emphasisWords, plainQuote, type Quote } from "./quotes";
+import { emphasisWords, plainQuote, quoteLines, type Quote } from "./quotes";
 import { goalLeft, goalState, goalText, ringArc, ringColor, shortDate } from "./rings";
 import type { Palette } from "./themes";
 import { dateParts, MONTHS, WEEKDAYS, type LifeStats } from "./time";
@@ -391,22 +391,27 @@ function TextPiece({ variant, p, u, align, shadow, data }: PieceProps) {
 function QuoteText({ text, st, size, p, u, align, shadow }: { text: string; st: QuoteStyle; size: number; p: Palette; u: number; align: PieceAlign; shadow?: string }) {
   const shown = st.upper ? text.toUpperCase() : text;
   const base: CSSProperties = { fontSize: size * u, fontWeight: st.weight === "bold" ? 600 : 400, lineHeight: st.line, letterSpacing: st.spacing * u, color: p.text, ...sh(shadow) };
-  const words = emphasisWords(shown);
-  if (!st.emphasis || !words.some((word) => word.some((run) => run.strong))) {
-    return <div style={{ display: "flex", textAlign: textAlign(align), ...base }}>{plainQuote(shown)}</div>;
-  }
-  // Mixed colours: satori has no inline spans, so every word is its own box in a wrapping row.
-  return (
-    <div style={{ display: "flex", flexWrap: "wrap", justifyContent: cross(align), columnGap: size * u * 0.27 + st.spacing * u, ...base }}>
-      {words.map((word, i) => (
-        <div key={i} style={{ display: "flex" }}>
-          {word.map((run, j) => (
-            <div key={j} style={{ display: "flex", ...(run.strong ? { color: p.accent } : {}) }}>{run.text}</div>
-          ))}
-        </div>
-      ))}
-    </div>
-  );
+  // One block per line the user typed; a long line still wraps inside its block.
+  const lines = quoteLines(shown).map((line, n) => {
+    const words = emphasisWords(line);
+    if (!st.emphasis || !words.some((word) => word.some((run) => run.strong))) {
+      return <div key={n} style={{ display: "flex", textAlign: textAlign(align), ...base }}>{plainQuote(line)}</div>;
+    }
+    // Mixed colours: satori has no inline spans, so every word is its own box in a wrapping row.
+    return (
+      <div key={n} style={{ display: "flex", flexWrap: "wrap", justifyContent: cross(align), columnGap: size * u * 0.27 + st.spacing * u, ...base }}>
+        {words.map((word, i) => (
+          <div key={i} style={{ display: "flex" }}>
+            {word.map((run, j) => (
+              <div key={j} style={{ display: "flex", ...(run.strong ? { color: p.accent } : {}) }}>{run.text}</div>
+            ))}
+          </div>
+        ))}
+      </div>
+    );
+  });
+  if (lines.length === 1) return lines[0];
+  return <div style={{ display: "flex", flexDirection: "column", alignItems: cross(align) }}>{lines}</div>;
 }
 
 function QuotePiece({ variant, p, u, align, shadow, data }: PieceProps) {

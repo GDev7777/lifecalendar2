@@ -8,6 +8,7 @@ import {
   MAX_COUNTDOWN_LABEL,
   MAX_GOALS,
   MAX_QUOTE_CHARS,
+  MAX_QUOTE_LINES,
   MAX_QUOTES,
   MAX_TEXT_CHARS,
   SAFE_AREAS,
@@ -125,6 +126,7 @@ One \`rings\` section controls every ring: the island bar, the \`ring\` design o
 
 - \`quotes.source\`: "builtin" (Stoic quotes), "mine", or "mix". \`quotes.show\`: "daily", "shuffle" or "pin" (with \`pin\`: index).
 - \`quotes.list\`: up to ${MAX_QUOTES} of \`{ "text": "…", "author": "…" }\`; text up to ${MAX_QUOTE_CHARS} characters, author up to ${MAX_AUTHOR_CHARS} (may be "").
+- A quote keeps its line breaks: write \`\\n\` in \`text\` to start a new line (up to ${MAX_QUOTE_LINES} lines).
 - In a quote, words between stars (\`Do the *hard thing* first.\`) are drawn in the accent colour.
 - \`quoteStyle\`: \`weight\` "regular" or "bold"; \`upper\` true for capitals; \`width\` 160–360 (line width, 300 is normal);
   \`line\` 1–2 (line spacing, 1.4 is normal); \`spacing\` -1 to 8 (letter spacing); \`author\` and \`mark\` (the big opening quote mark)

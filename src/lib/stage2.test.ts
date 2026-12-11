@@ -27,7 +27,7 @@ describe("config v2", () => {
     const list = Array.from({ length: 30 }, (_, i) => ({ text: i === 0 ? "   " : `q${i}\nline`, author: "a".repeat(99) }));
     const c = normalizeConfig({ quotes: { source: "mine", show: "pin", pin: 99, list }, text: "x".repeat(200), countdown: { label: "Trip", date: "2099-01-03" } } as never);
     assert.equal(c.quotes.list.length, MAX_QUOTES);
-    assert.equal(c.quotes.list[0].text, "q1 line");
+    assert.equal(c.quotes.list[0].text, "q1\nline");
     assert.equal(c.quotes.list[0].author.length, 40);
     assert.equal(c.quotes.pin, MAX_QUOTES - 1);
     assert.equal(c.text.length, 60);

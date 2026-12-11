@@ -661,7 +661,7 @@ export function QuotesPanel({ api }: { api: EditorApi }) {
             <div key={i} className={`rounded-xl border px-3 py-2.5 ${isToday ? "border-blue-500 bg-white" : "border-transparent bg-zinc-100"}`}>
               {editing === i ? (
                 <div className="space-y-2">
-                  <textarea rows={2} maxLength={MAX_QUOTE_CHARS} value={q.text} onChange={(e) => patchAt(i, { text: e.target.value })} className={`${inputClass} resize-none`} />
+                  <textarea rows={3} maxLength={MAX_QUOTE_CHARS} value={q.text} onChange={(e) => patchAt(i, { text: e.target.value })} className={`${inputClass} resize-none`} />
                   <div className="flex gap-2">
                     <input type="text" maxLength={MAX_AUTHOR_CHARS} placeholder="Author (optional)" value={q.author} onChange={(e) => patchAt(i, { author: e.target.value })} className={inputClass} />
                     <button type="button" onClick={() => setEditing(null)} className={buttonClass("primary", "shrink-0")}>
@@ -718,7 +718,7 @@ export function QuotesPanel({ api }: { api: EditorApi }) {
             Add quote
           </button>
         </div>
-        <Hint>{`Up to ${MAX_QUOTES} quotes, ${MAX_QUOTE_CHARS} characters each.`}</Hint>
+        <Hint>{`Up to ${MAX_QUOTES} quotes, ${MAX_QUOTE_CHARS} characters each. Press Enter for a new line; the wallpaper keeps your line breaks.`}</Hint>
       </div>
     </div>
   );

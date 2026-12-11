@@ -64,7 +64,9 @@ export async function resolveBackground(url: string): Promise<string> {
   try {
     const res = await fetch(url, {
       headers: { accept: "image/jpeg,image/png" },
-      redirect: "error",
+      // "manual", not "error": the Edge runtime on Vercel rejects `redirect: "error"` and the photo was silently
+      // dropped. A redirect still never gets followed: its 3xx status fails the `res.ok` check below.
+      redirect: "manual",
       signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
     });
     if (!res.ok || !res.body) return "";
@@ -78,7 +80,8 @@ export async function resolveBackground(url: string): Promise<string> {
     const type = sniffImageType(bytes);
     if (!type) return "";
     return `data:image/${type};base64,${bytesToBase64(bytes)}`;
-  } catch {
+  } catch (err) {
+    console.error("[resolve-bg] photo fetch failed:", err instanceof Error ? err.message : err);
     return "";
   }
 }

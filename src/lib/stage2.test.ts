@@ -31,8 +31,9 @@ describe("config v2", () => {
     assert.equal(c.quotes.list[0].author.length, 40);
     assert.equal(c.quotes.pin, MAX_QUOTES - 1);
     assert.equal(c.text.length, 60);
-    assert.deepEqual(c.countdown, { label: "Trip", date: "2099-01-03" });
-    assert.equal(normalizeConfig({ countdown: { label: "x", date: "2026-02-30" } }).countdown.date, "");
+    assert.deepEqual(c.goals[0], { label: "Trip", start: "", date: "2099-01-03", unit: "days", color: "" });
+    assert.equal(c.goals.length, 3);
+    assert.equal(normalizeConfig({ countdown: { label: "x", date: "2026-02-30" } } as never).goals[0].date, "");
   });
 
   it("rejects colours that are not #rrggbb", () => {

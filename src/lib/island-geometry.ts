@@ -1,17 +1,35 @@
 // Pure layout maths for the island bar, shared by the PNG renderer and the editor preview.
 // `.ts` imports on purpose: `node --test` loads this file directly (no bundler).
-import { clamp, type IslandBar, type IslandLabel, type WidgetId } from "./config.ts";
-import type { LifeStats } from "./time.ts";
-
-export const ISLAND_COLORS = { life: "#f97316", year: "#4ade80", week: "#facc15" } as const;
+import { clamp, goalIndex, type Goal, type IslandBar, type IslandLabel, type RingKind, type RingSettings, type WidgetId } from "./config.ts";
+import { goalLeft, goalState, ringArc, ringColor } from "./rings.ts";
+import { dateParts, type LifeStats } from "./time.ts";
 
 export type IslandItem =
-  | { id: WidgetId; kind: "ring"; icon: "life" | "year" | "week"; color: string; frac: number; label: string }
+  | {
+      id: WidgetId;
+      kind: "ring";
+      icon: RingKind;
+      color: string;
+      /** The arc, as fractions of a turn clockwise from 12 o'clock. */
+      from: number;
+      to: number;
+      /** Share of the time left, 0..1 (1 when it cannot be measured). */
+      left: number;
+      label: string;
+      /** The number drawn inside the ring in place of the picture, or "". */
+      center: string;
+      /** Monday-based weekday for the week picture. */
+      weekDay: number;
+    }
   | { id: WidgetId; kind: "meter"; color: string; segments: number; filled: number; label: string };
 
+/** What the island bar needs besides today's numbers. */
+export type RingContext = { label: IslandLabel; rings: RingSettings; goals: Goal[]; accent: string };
+
 /** The rings and meters the bar shows, in the bar's own (catalog) order. */
-export function islandItems(island: IslandBar, stats: LifeStats): IslandItem[] {
-  return island.items.map((id) => islandItem(id, stats, island.label)).filter((item): item is IslandItem => item !== null);
+export function islandItems(config: { island: IslandBar; rings: RingSettings; goals: Goal[] }, stats: LifeStats, accent: string): IslandItem[] {
+  const ctx: RingContext = { label: config.island.label, rings: config.rings, goals: config.goals, accent };
+  return config.island.items.map((id) => islandItem(id, stats, ctx)).filter((item): item is IslandItem => item !== null);
 }
 
 function pct(frac: number): string {
@@ -22,33 +40,81 @@ function days(n: number): string {
   return `${Math.max(0, Math.round(n)).toLocaleString("en-US")}d`;
 }
 
-export function islandItem(id: WidgetId, stats: LifeStats, label: IslandLabel): IslandItem | null {
-  const text = (used: string, left: string) => (label === "pct" ? used : label === "days" ? left : "");
+/** A value short enough for the inside of a ring: 18,926d becomes 18.9k. */
+function compact(value: string): string {
+  if (value.length <= 4) return value;
+  const n = Number(value.replace(/[^0-9.]/g, ""));
+  return Number.isFinite(n) && n >= 1000 ? `${(n / 1000).toFixed(n >= 100000 ? 0 : 1)}k` : value;
+}
+
+/**
+ * The label of one ring or meter. `value` already describes what the ring shows (time left or time used);
+ * the word says which, when there is room for it. With numbers inside the rings the label names the ring.
+ */
+function labels(ctx: RingContext, value: string, caption: string, meter = false): { label: string; center: string } {
+  const word = ctx.rings.show === "used" ? "used" : "left";
+  if (ctx.rings.icon === "number" && !meter) return { label: ctx.label === "icon" ? "" : caption, center: compact(value) };
+  if (ctx.label === "icon") return { label: "", center: "" };
+  return { label: value.length <= 4 || meter ? `${value} ${word}` : value, center: "" };
+}
+
+function ring(id: WidgetId, icon: RingKind, ctx: RingContext, left: number, daysLeft: number, daysUsed: number, caption: string, weekDay: number): IslandItem {
+  const used = ctx.rings.show === "used";
+  const mode = ctx.label === "days" || (ctx.label !== "pct" && icon !== "life") ? "days" : "pct";
+  const value = mode === "days" ? days(used ? daysUsed : daysLeft) : pct(used ? 1 - left : left);
+  return { id, kind: "ring", icon, color: ringColor(ctx.rings, icon, left, ctx.accent), ...ringArc(ctx.rings, left), left, weekDay, ...labels(ctx, value, caption) };
+}
+
+function goalItem(id: WidgetId, ctx: RingContext, today: string): IslandItem | null {
+  const goal = ctx.goals[goalIndex(id)];
+  if (!goal) return null;
+  const state = goalState(goal, today);
+  if (state.phase === "unset" || state.phase === "hidden") return null;
+  const left = goalLeft(state);
+  // The bar is narrow: the first word of the name, cut to fit.
+  const word = (goal.label || "Goal").split(/\s+/)[0].toUpperCase();
+  const caption = word.length > 7 ? `${word.slice(0, 6)}…` : word;
+  const color = goal.color || ringColor(ctx.rings, "goal", left, ctx.accent);
+  const base = { id, kind: "ring" as const, icon: "goal" as const, color, ...(left === null ? { from: 0, to: 1 } : ringArc(ctx.rings, left)), left: left ?? 1, weekDay: 0 };
+  const plain = (text: string) => ({ ...base, label: ctx.label === "icon" ? "" : ctx.rings.icon === "number" ? caption : text, center: ctx.rings.icon === "number" ? compact(text.replace(/^in /, "")) : "" });
+  if (state.phase === "before") return plain(`in ${days(state.startsIn)}`);
+  if (state.phase === "done") return plain("done");
+  if (state.phase === "since") return plain(days(state.since));
+  if (state.total === null) return plain(days(state.left));
+  const used = ctx.rings.show === "used";
+  const value = ctx.label === "pct" ? pct(used ? 1 - (left ?? 1) : (left ?? 1)) : days(used ? state.total - state.left : state.left);
+  return { ...base, ...labels(ctx, value, caption) };
+}
+
+export function islandItem(id: WidgetId, stats: LifeStats, ctx: RingContext): IslandItem | null {
   const total = Math.max(1, stats.totalDaysInLife);
   const yearLen = Math.max(1, stats.daysInCurrentYear);
+  const lifeLeft = clamp(1 - stats.daysLived / total, 0, 1);
+  const yearLeft = clamp(stats.daysLeftThisYear / yearLen, 0, 1);
+  const used = ctx.rings.show === "used";
   switch (id) {
-    case "daysLife": {
-      const frac = clamp(stats.daysLived / total, 0, 1);
-      return { id, kind: "ring", icon: "life", color: ISLAND_COLORS.life, frac, label: text(pct(frac), days(stats.daysLeft)) };
-    }
-    case "daysYear": {
-      const frac = clamp(1 - stats.daysLeftThisYear / yearLen, 0, 1);
-      return { id, kind: "ring", icon: "year", color: ISLAND_COLORS.year, frac, label: text(pct(frac), days(stats.daysLeftThisYear)) };
-    }
-    case "daysWeek": {
-      const frac = clamp(1 - stats.daysLeftThisWeek / 7, 0, 1);
-      return { id, kind: "ring", icon: "week", color: ISLAND_COLORS.week, frac, label: text(pct(frac), days(stats.daysLeftThisWeek)) };
-    }
+    case "daysLife":
+      return ring(id, "life", ctx, lifeLeft, stats.daysLeft, stats.daysLived, "LIFE", 0);
+    case "daysYear":
+      return ring(id, "year", ctx, yearLeft, stats.daysLeftThisYear, yearLen - stats.daysLeftThisYear, String(dateParts(stats.today).year), 0);
+    case "daysWeek":
+      return ring(id, "week", ctx, clamp(stats.daysLeftThisWeek / 7, 0, 1), stats.daysLeftThisWeek, 7 - stats.daysLeftThisWeek, "WEEK", stats.weekDayIndex);
     case "gridLife": {
       const life = Math.max(1, stats.life);
       const segments = Math.max(1, Math.ceil(life / 10));
       const filled = clamp(stats.age / 10, 0, segments);
-      return { id, kind: "meter", color: ISLAND_COLORS.life, segments, filled, label: text(pct(stats.age / life), `${Math.max(0, Math.round(life - stats.age))}y`) };
+      const left = clamp(1 - stats.age / life, 0, 1);
+      const value = ctx.label === "days" ? `${Math.max(0, Math.round(used ? stats.age : life - stats.age))}y` : pct(used ? 1 - left : left);
+      return { id, kind: "meter", color: ringColor(ctx.rings, "life", left, ctx.accent), segments, filled, label: labels(ctx, value, "", true).label };
     }
     case "gridYear": {
-      const frac = clamp(1 - stats.daysLeftThisYear / yearLen, 0, 1);
-      return { id, kind: "meter", color: ISLAND_COLORS.year, segments: 12, filled: frac * 12, label: text(pct(frac), days(stats.daysLeftThisYear)) };
+      const value = ctx.label === "pct" ? pct(used ? 1 - yearLeft : yearLeft) : days(used ? yearLen - stats.daysLeftThisYear : stats.daysLeftThisYear);
+      return { id, kind: "meter", color: ringColor(ctx.rings, "year", yearLeft, ctx.accent), segments: 12, filled: (1 - yearLeft) * 12, label: labels(ctx, value, "", true).label };
     }
+    case "countdown":
+    case "goal2":
+    case "goal3":
+      return goalItem(id, ctx, stats.today);
     default:
       return null;
   }
@@ -152,6 +218,16 @@ export function arcPath(cx: number, cy: number, r: number, frac: number): string
   const x = cx + r * Math.sin(angle);
   const y = cy - r * Math.cos(angle);
   return `M ${cx} ${cy - r} A ${r} ${r} 0 ${f > 0.5 ? 1 : 0} 1 ${Number(x.toFixed(2))} ${Number(y.toFixed(2))}`;
+}
+
+/** SVG arc between two fractions of a turn, clockwise from 12 o'clock. Empty when shorter than 0.5%; a full circle is drawn by the caller. */
+export function arcBetween(cx: number, cy: number, r: number, from: number, to: number): string {
+  const a = clamp(from, 0, 1);
+  const b = clamp(to, 0, 1);
+  const sweep = Math.min(b - a, 0.9999);
+  if (sweep < 0.005) return "";
+  const point = (f: number) => `${Number((cx + r * Math.sin(f * Math.PI * 2)).toFixed(2))} ${Number((cy - r * Math.cos(f * Math.PI * 2)).toFixed(2))}`;
+  return `M ${point(a)} A ${r} ${r} 0 ${sweep > 0.5 ? 1 : 0} 1 ${point(a + sweep)}`;
 }
 
 /** Centre of the top pill along the width, kept far enough in that the pill stays on screen. */

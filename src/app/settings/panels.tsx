@@ -2,7 +2,14 @@
 
 import { useState, type ReactNode } from "react";
 import {
+  EMPTY_GOAL,
   ISLAND_ITEM_IDS,
+  goalIndex,
+  type Goal,
+  type QuoteStyle,
+  type RingKind,
+  type RingSettings,
+  type Tri,
   MAX_AUTHOR_CHARS,
   MAX_COUNTDOWN_LABEL,
   MAX_QUOTE_CHARS,
@@ -24,6 +31,7 @@ import { pieceData, textShadowFor } from "@/lib/compose";
 import { buildPrompt } from "@/lib/guide";
 import { parseInstruction, toInstruction, type ImportResult } from "@/lib/instruction";
 import { TEMPLATE_IDS, TEMPLATE_LABELS, type TemplateId } from "@/lib/templates";
+import { CLASSIC_RING_COLORS, goalState, goalText, LEFT_COLORS } from "@/lib/rings";
 import { resolvePalette, THEME_LIST, THEMES, themeGradient, withAlpha, type ThemeDef } from "@/lib/themes";
 import type { LifeStats } from "@/lib/time";
 import { WidgetBody } from "@/lib/widgets";
@@ -64,7 +72,7 @@ export type EditorApi = {
   useMyZone: () => void;
 };
 
-const NEW_PIECES: WidgetId[] = ["today", "countdown", "text"];
+const NEW_PIECES: WidgetId[] = ["today", "countdown", "goal2", "goal3", "text"];
 
 export function pieceLabel(id: WidgetId): string {
   return WIDGET_CATALOG.find((item) => item.id === id)?.label ?? id;
@@ -221,12 +229,15 @@ export function IslandCard({ api }: { api: EditorApi }) {
           value={island.label}
           onChange={(label) => api.updateIsland({ label })}
           options={[
+            { value: "auto", label: "Auto" },
             { value: "pct", label: "%" },
-            { value: "days", label: "Days left" },
-            { value: "icon", label: "Icon only" },
+            { value: "days", label: "Days" },
+            { value: "icon", label: "None" },
           ]}
         />
+        <Hint className="mt-1.5">Auto: percent for life, days for the year, week and goals.</Hint>
       </div>
+      <RingFields api={api} icon />
       <div>
         <Label>Style</Label>
         <Segmented
@@ -242,6 +253,201 @@ export function IslandCard({ api }: { api: EditorApi }) {
       </div>
       {island.style === "glass" ? <Slider label="Noise" display={`${Math.round(island.noise * 100)}%`} min={0} max={1} step={0.01} value={island.noise} onChange={(noise) => api.updateIsland({ noise })} /> : null}
       <Hint>Drag the bar along its edge on the phone.</Hint>
+    </div>
+  );
+}
+
+const RING_KINDS: { kind: RingKind; label: string }[] = [
+  { kind: "life", label: "Life" },
+  { kind: "year", label: "Year" },
+  { kind: "week", label: "Week" },
+  { kind: "goal", label: "Goals" },
+];
+const RING_SWATCHES = [...Object.values(LEFT_COLORS), ...Object.values(CLASSIC_RING_COLORS), "#5aa2ff", "#c084fc", "#ffffff"];
+
+/** How every ring is drawn: what the arc shows, its colour, and (for the island bar) picture or number. */
+export function RingFields({ api, icon = false }: { api: EditorApi; icon?: boolean }) {
+  const { rings } = api.config;
+  const set = (patch: Partial<RingSettings>) => api.update({ rings: { ...rings, ...patch } });
+  return (
+    <div className="space-y-3">
+      <div>
+        <Label>Rings show</Label>
+        <Segmented
+          label="Rings show"
+          value={rings.show}
+          onChange={(show) => set({ show })}
+          options={[
+            { value: "left", label: "Time left" },
+            { value: "used", label: "Time used" },
+          ]}
+        />
+      </div>
+      <div>
+        <Label>Ring colour</Label>
+        <Segmented
+          label="Ring colour"
+          value={rings.color}
+          onChange={(color) => set({ color })}
+          options={[
+            { value: "auto", label: "By time left" },
+            { value: "accent", label: "Accent" },
+            { value: "custom", label: "My colours" },
+          ]}
+        />
+        {rings.color === "auto" ? (
+          <div className="mt-2 grid grid-cols-4 gap-1.5 text-[10px] text-zinc-500">
+            {[
+              ["over 50%", LEFT_COLORS.plenty],
+              ["25 to 50%", LEFT_COLORS.half],
+              ["10 to 25%", LEFT_COLORS.low],
+              ["under 10%", LEFT_COLORS.last],
+            ].map(([label, color]) => (
+              <span key={label} className="block">
+                <span className="mb-1 block h-1.5 rounded-full" style={{ backgroundColor: color }} />
+                {label}
+              </span>
+            ))}
+          </div>
+        ) : null}
+        {rings.color === "custom" ? (
+          <div className="mt-2.5 space-y-2.5">
+            {RING_KINDS.map(({ kind, label }) => (
+              <div key={kind}>
+                <span className="mb-1 block text-[11px] text-zinc-500">{label}</span>
+                <Swatches value={rings.colors[kind] || CLASSIC_RING_COLORS[kind]} options={[CLASSIC_RING_COLORS[kind], ...RING_SWATCHES, ...api.photoPalette]} onChange={(hex) => set({ colors: { ...rings.colors, [kind]: hex } })} />
+              </div>
+            ))}
+          </div>
+        ) : null}
+      </div>
+      {icon ? (
+        <div>
+          <Label>Inside the rings</Label>
+          <Segmented
+            label="Inside the rings"
+            value={rings.icon}
+            onChange={(next) => set({ icon: next })}
+            options={[
+              { value: "glyph", label: "Picture" },
+              { value: "number", label: "Number" },
+            ]}
+          />
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+const TRI_OPTIONS: { value: Tri; label: string }[] = [
+  { value: "auto", label: "Auto" },
+  { value: "on", label: "Show" },
+  { value: "off", label: "Hide" },
+];
+
+/** Text styling of the quote piece. */
+function QuoteStyleFields({ api }: { api: EditorApi }) {
+  const st = api.config.quoteStyle;
+  const set = (patch: Partial<QuoteStyle>) => api.update({ quoteStyle: { ...st, ...patch } });
+  return (
+    <div className="space-y-3 rounded-2xl border border-zinc-200 bg-zinc-50 p-3.5">
+      <span className="text-sm font-semibold text-zinc-900">Text style</span>
+      <div className="grid grid-cols-2 gap-2">
+        <div>
+          <Label>Weight</Label>
+          <Segmented
+            label="Quote weight"
+            value={st.weight}
+            onChange={(weight) => set({ weight })}
+            options={[
+              { value: "regular", label: "Regular" },
+              { value: "bold", label: "Bold" },
+            ]}
+          />
+        </div>
+        <div>
+          <Label>Letters</Label>
+          <Segmented
+            label="Quote letters"
+            value={st.upper ? "upper" : "typed"}
+            onChange={(v) => set({ upper: v === "upper" })}
+            options={[
+              { value: "typed", label: "As typed" },
+              { value: "upper", label: "CAPS" },
+            ]}
+          />
+        </div>
+      </div>
+      <Slider label="Line width" display={String(st.width)} min={160} max={360} step={5} value={st.width} onChange={(width) => set({ width })} />
+      <Slider label="Line spacing" display={st.line.toFixed(2)} min={1} max={2} step={0.05} value={st.line} onChange={(line) => set({ line })} />
+      <Slider label="Letter spacing" display={st.spacing > 0 ? `+${st.spacing}` : String(st.spacing)} min={-1} max={8} step={0.5} value={st.spacing} onChange={(spacing) => set({ spacing })} />
+      <div className="grid grid-cols-2 gap-2">
+        <div>
+          <Label>Author</Label>
+          <Segmented label="Author name" value={st.author} onChange={(author) => set({ author })} options={TRI_OPTIONS} />
+        </div>
+        <div>
+          <Label>Quote mark</Label>
+          <Segmented label="Quote mark" value={st.mark} onChange={(mark) => set({ mark })} options={TRI_OPTIONS} />
+        </div>
+      </div>
+      <div className="flex items-center justify-between gap-3">
+        <span className="text-xs text-zinc-700">Colour *starred* words</span>
+        <Switch label="Colour starred words" checked={st.emphasis} onChange={(emphasis) => set({ emphasis })} />
+      </div>
+      <Hint>Type stars around words, like *hard thing*, to give them the accent colour. Left, centre or right comes from Anchor below.</Hint>
+    </div>
+  );
+}
+
+/** Name, dates and counting of one goal. */
+function GoalFields({ api, index }: { api: EditorApi; index: number }) {
+  const { config } = api;
+  const goal = config.goals[index] ?? EMPTY_GOAL;
+  const set = (patch: Partial<Goal>) => api.update({ goals: config.goals.map((g, i) => (i === index ? { ...g, ...patch } : g)) });
+  const state = goalState(goal, api.stats.today);
+  const text = goalText(goal, state);
+  const badOrder = Boolean(goal.start && goal.date && goal.start >= goal.date);
+  const summary =
+    state.phase === "unset"
+      ? "Set an end date to start counting."
+      : state.phase === "hidden"
+        ? "This goal ended more than a week ago, so the piece is hidden. Set new dates to show it again."
+        : state.phase === "running" && state.total !== null
+          ? `${state.total} days in total  ·  ${text.progress.toLowerCase()}  ·  ${text.line}`
+          : text.line;
+  return (
+    <div className="space-y-3 rounded-2xl border border-zinc-200 bg-zinc-50 p-3.5">
+      <span className="text-sm font-semibold text-zinc-900">{`Goal ${index + 1}`}</span>
+      <Field label="Name">
+        <input type="text" maxLength={MAX_COUNTDOWN_LABEL} placeholder="IELTS exam" value={goal.label} onChange={(e) => set({ label: e.target.value })} className={inputClass} />
+      </Field>
+      <div className="grid grid-cols-2 gap-2">
+        <Field label="Start date (optional)">
+          <input type="date" value={goal.start} max={goal.date || undefined} onChange={(e) => set({ start: e.target.value })} className={inputClass} />
+        </Field>
+        <Field label="End date">
+          <input type="date" value={goal.date} onChange={(e) => set({ date: e.target.value })} className={inputClass} />
+        </Field>
+      </div>
+      {badOrder ? <Note>The start date has to be before the end date.</Note> : null}
+      <div>
+        <Label>Count in</Label>
+        <Segmented
+          label="Count in"
+          value={goal.unit}
+          onChange={(unit) => set({ unit })}
+          options={[
+            { value: "days", label: "Days" },
+            { value: "weeks", label: "Weeks + days" },
+          ]}
+        />
+      </div>
+      <Field label="Bar and ring colour">
+        <Swatches value={goal.color} options={[...RING_SWATCHES, ...api.photoPalette]} onChange={(color) => set({ color })} themeLabel="Follow the ring colour setting" />
+      </Field>
+      <p className="rounded-xl bg-white px-3 py-2 text-center text-xs font-medium text-zinc-700">{summary}</p>
+      <Hint>With a start date you get a progress bar and “day 41 of 90”. Without one it is a plain countdown.</Hint>
     </div>
   );
 }
@@ -722,23 +928,15 @@ export function Inspector({ api, onDone }: { api: EditorApi; onDone?: () => void
           <input type="text" maxLength={MAX_TEXT_CHARS} placeholder="Make it count." value={config.text} onChange={(e) => api.update({ text: e.target.value })} className={inputClass} />
         </Field>
       ) : null}
-      {widget.id === "countdown" ? (
-        <div className="grid grid-cols-[1fr_auto] gap-2">
-          <Field label="Counting down to">
-            <input
-              type="text"
-              maxLength={MAX_COUNTDOWN_LABEL}
-              placeholder="Japan trip"
-              value={config.countdown.label}
-              onChange={(e) => api.update({ countdown: { ...config.countdown, label: e.target.value } })}
-              className={inputClass}
-            />
-          </Field>
-          <Field label="Date">
-            <input type="date" value={config.countdown.date} onChange={(e) => api.update({ countdown: { ...config.countdown, date: e.target.value } })} className={inputClass} />
-          </Field>
+      {goalIndex(widget.id) >= 0 ? <GoalFields api={api} index={goalIndex(widget.id)} /> : null}
+      {widget.variant === "ring" && (widget.id === "daysLife" || goalIndex(widget.id) >= 0) ? (
+        <div className="space-y-3 rounded-2xl border border-zinc-200 bg-zinc-50 p-3.5">
+          <span className="text-sm font-semibold text-zinc-900">Rings</span>
+          <RingFields api={api} />
+          <Hint>These settings are shared with the island bar.</Hint>
         </div>
       ) : null}
+      {widget.id === "quote" ? <QuoteStyleFields api={api} /> : null}
       {widget.id === "quote" ? (
         <button type="button" onClick={() => api.goto("quotes")} className={buttonClass("secondary", "w-full")}>
           Edit my quotes

@@ -1,9 +1,10 @@
 import type { CSSProperties, ReactNode } from "react";
-import type { Countdown, PieceAlign, WidgetId } from "./config";
-import { arcPath } from "./island-geometry";
-import type { Quote } from "./quotes";
+import { goalIndex, type Goal, type PieceAlign, type QuoteStyle, type RingSettings, type WidgetId } from "./config";
+import { arcBetween } from "./island-geometry";
+import { emphasisWords, plainQuote, type Quote } from "./quotes";
+import { goalLeft, goalState, goalText, ringArc, ringColor, shortDate } from "./rings";
 import type { Palette } from "./themes";
-import { dateParts, daysBetween, MONTHS, WEEKDAYS, type LifeStats } from "./time";
+import { dateParts, MONTHS, WEEKDAYS, type LifeStats } from "./time";
 
 /**
  * The pieces drawn on the wallpaper. The PNG route (satori) and the editor preview (DOM) render these same
@@ -11,7 +12,7 @@ import { dateParts, daysBetween, MONTHS, WEEKDAYS, type LifeStats } from "./time
  * Sizes are in `u`, one point of a 393-point-wide iPhone, so a design looks the same on every screen size.
  */
 
-export type PieceData = { quote: Quote; countdown: Countdown; text: string };
+export type PieceData = { quote: Quote; quoteStyle: QuoteStyle; goals: Goal[]; rings: RingSettings; text: string };
 
 type PieceProps = {
   variant: string;
@@ -59,24 +60,25 @@ function Hero({ n, caption, p, u, align, shadow }: { n: string; caption: string;
   );
 }
 
-function Ring({ frac, mid, caption, p, u, shadow }: { frac: number; mid: string; caption: string; p: Palette; u: number; shadow?: string }) {
+/** A ring with a figure inside. `from`/`to` are fractions of a turn clockwise from 12 o'clock. */
+function Ring({ from, to, color, mid, caption, p, u, shadow }: { from: number; to: number; color: string; mid: string; caption: string; p: Palette; u: number; shadow?: string }) {
   const d = 112 * u;
   const stroke = 8 * u;
   const r = (d - stroke) / 2;
   const c = d / 2;
-  const arc = arcPath(c, c, r, frac);
+  const arc = arcBetween(c, c, r, from, to);
   return (
     <div style={{ display: "flex", flexDirection: "column", alignItems: "center" }}>
       <div style={{ display: "flex", position: "relative", width: d, height: d, alignItems: "center", justifyContent: "center" }}>
         <svg width={d} height={d} viewBox={`0 0 ${d} ${d}`} style={{ position: "absolute", left: 0, top: 0 }}>
           <circle cx={c} cy={c} r={r} fill="none" stroke={p.dim} strokeWidth={stroke} />
-          {frac >= 0.9999 ? (
-            <circle cx={c} cy={c} r={r} fill="none" stroke={p.accent} strokeWidth={stroke} />
+          {to - from >= 0.9999 ? (
+            <circle cx={c} cy={c} r={r} fill="none" stroke={color} strokeWidth={stroke} />
           ) : arc ? (
-            <path d={arc} fill="none" stroke={p.accent} strokeWidth={stroke} strokeLinecap="round" />
+            <path d={arc} fill="none" stroke={color} strokeWidth={stroke} strokeLinecap="round" />
           ) : null}
         </svg>
-        <div style={{ display: "flex", fontSize: 26 * u, fontWeight: 600, color: p.text, lineHeight: 1, ...sh(shadow) }}>{mid}</div>
+        <div style={{ display: "flex", fontSize: (mid.length > 5 ? 18 : mid.length > 3 ? 22 : 30) * u, fontWeight: 600, color: p.text, lineHeight: 1, ...sh(shadow) }}>{mid}</div>
       </div>
       <Caption color={p.sub} u={u} shadow={shadow} top={12}>{caption}</Caption>
     </div>
@@ -106,10 +108,24 @@ function yearUsed(stats: LifeStats): number {
   return Math.max(0, Math.min(1, 1 - stats.daysLeftThisYear / Math.max(1, stats.daysInCurrentYear)));
 }
 
-function DaysLife({ variant, stats, p, u, align, shadow }: PieceProps) {
+function DaysLife({ variant, stats, p, u, align, shadow, data }: PieceProps) {
   const n = stats.daysLeft.toLocaleString("en-US");
-  const pct = `${Math.round(used(stats) * 100)}%`;
-  if (variant === "ring") return <Ring frac={used(stats)} mid={pct} caption="OF LIFE USED" p={p} u={u} shadow={shadow} />;
+  if (variant === "ring") {
+    // Ring, figure and colour all describe the same thing: the time left, or the time used.
+    const left = 1 - used(stats);
+    const showUsed = data.rings.show === "used";
+    return (
+      <Ring
+        {...ringArc(data.rings, left)}
+        color={ringColor(data.rings, "life", left, p.accent)}
+        mid={`${Math.round((showUsed ? 1 - left : left) * 100)}%`}
+        caption={showUsed ? "OF LIFE USED" : "OF LIFE LEFT"}
+        p={p}
+        u={u}
+        shadow={shadow}
+      />
+    );
+  }
   if (variant === "bar") return <Bar frac={used(stats)} left="Life" right={`${n} days left`} p={p} u={u} shadow={shadow} />;
   return <Hero n={n} caption="DAYS LEFT" p={p} u={u} align={align} shadow={shadow} />;
 }
@@ -289,33 +305,64 @@ function Today({ variant, stats, p, u, align, shadow }: PieceProps) {
   );
 }
 
-/** "23" + "days until" / "today" / "days since", for a countdown date. */
-export function countdownParts(countdown: Countdown, today: string): { n: string; phrase: string; label: string } {
-  const label = countdown.label || "your date";
-  if (!countdown.date) return { n: "–", phrase: "set a date for", label };
-  const days = daysBetween(today, countdown.date);
-  if (!Number.isFinite(days)) return { n: "–", phrase: "set a date for", label };
-  if (days === 0) return { n: "0", phrase: "today is", label };
-  const abs = Math.abs(days).toLocaleString("en-US");
-  return { n: abs, phrase: `${Math.abs(days) === 1 ? "day" : "days"} ${days > 0 ? "until" : "since"}`, label };
-}
+/** A goal: days left to a date, with progress when it has a start date. */
+function GoalPiece({ variant, stats, p, u, shadow, data, index }: PieceProps & { index: number }) {
+  const goal = data.goals[index];
+  if (!goal) return <div style={{ display: "flex" }} />;
+  const state = goalState(goal, stats.today);
+  // A goal that finished more than a week ago draws nothing.
+  if (state.phase === "hidden") return <div style={{ display: "flex" }} />;
+  const text = goalText(goal, state);
+  const left = goalLeft(state);
+  const color = goal.color || ringColor(data.rings, "goal", left, p.accent);
+  const done = left === null ? 0 : 1 - left;
 
-function CountdownPiece({ variant, stats, p, u, align, shadow, data }: PieceProps) {
-  const { n, phrase, label } = countdownParts(data.countdown, stats.today);
-  if (variant === "line") {
+  if (variant === "ring") {
+    const arc = left === null ? { from: 0, to: 1 } : ringArc(data.rings, left);
     return (
-      <Stack align={align}>
-        <div style={{ display: "flex", fontSize: 16 * u, color: p.text, lineHeight: 1.2, ...sh(shadow) }}>{`${n} ${phrase} ${label}`}</div>
-      </Stack>
+      <div style={{ display: "flex", flexDirection: "column", alignItems: "center" }}>
+        <Ring {...arc} color={color} mid={text.big} caption={text.small.toUpperCase()} p={p} u={u} shadow={shadow} />
+        <div style={{ display: "flex", fontSize: 14 * u, fontWeight: 600, color: p.text, marginTop: 10 * u, lineHeight: 1.2, ...sh(shadow) }}>{text.name}</div>
+      </div>
     );
   }
-  return (
-    <div style={{ display: "flex", alignItems: "center", padding: `${14 * u}px ${20 * u}px`, minWidth: 220 * u, borderRadius: 20 * u, backgroundColor: p.card }}>
-      <div style={{ display: "flex", fontSize: 40 * u, fontWeight: 600, color: p.accent, lineHeight: 1 }}>{n}</div>
-      <div style={{ display: "flex", flexDirection: "column", marginLeft: 14 * u }}>
-        <div style={{ display: "flex", fontSize: 12 * u, color: p.sub, lineHeight: 1.2 }}>{phrase}</div>
-        <div style={{ display: "flex", fontSize: 17 * u, color: p.text, lineHeight: 1.25, marginTop: 2 * u }}>{label}</div>
+
+  if (variant === "line") {
+    return (
+      <div style={{ display: "flex", flexDirection: "column", width: 250 * u }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", fontSize: 15 * u, lineHeight: 1.2, ...sh(shadow) }}>
+          <div style={{ display: "flex", fontWeight: 600, color: p.text, marginRight: 10 * u }}>{text.name}</div>
+          <div style={{ display: "flex", color: p.sub }}>{text.line}</div>
+        </div>
+        {left === null ? null : (
+          <div style={{ display: "flex", width: "100%", height: 4 * u, marginTop: 9 * u, borderRadius: 2 * u, backgroundColor: p.dim }}>
+            <div style={{ display: "flex", width: `${done * 100}%`, height: "100%", borderRadius: 2 * u, backgroundColor: color }} />
+          </div>
+        )}
       </div>
+    );
+  }
+
+  const wide = text.big.length > 4;
+  return (
+    <div style={{ display: "flex", flexDirection: "column", width: 250 * u, padding: `${18 * u}px ${20 * u}px`, borderRadius: 22 * u, backgroundColor: p.card }}>
+      <div style={{ display: "flex", fontSize: 10.5 * u, fontWeight: 600, letterSpacing: 2 * u, color: p.sub, lineHeight: 1 }}>{text.name.toUpperCase()}</div>
+      <div style={{ display: "flex", alignItems: "flex-end", marginTop: 8 * u }}>
+        <div style={{ display: "flex", fontSize: (wide ? 40 : 56) * u, fontWeight: 600, letterSpacing: -1.2 * u, color: p.text, lineHeight: 1 }}>{text.big}</div>
+        <div style={{ display: "flex", fontSize: 14 * u, color: p.sub, marginLeft: 8 * u, marginBottom: (wide ? 4 : 7) * u, lineHeight: 1 }}>{text.small}</div>
+      </div>
+      {left === null ? null : (
+        <div style={{ display: "flex", flexDirection: "column", marginTop: 16 * u }}>
+          <div style={{ display: "flex", width: "100%", height: 8 * u, borderRadius: 4 * u, backgroundColor: p.dim }}>
+            <div style={{ display: "flex", width: `${done * 100}%`, height: "100%", borderRadius: 4 * u, backgroundColor: color }} />
+          </div>
+          <div style={{ display: "flex", justifyContent: "space-between", marginTop: 9 * u, fontSize: 10.5 * u, lineHeight: 1 }}>
+            <div style={{ display: "flex", color: p.sub }}>{shortDate(goal.start)}</div>
+            <div style={{ display: "flex", fontWeight: 600, color: p.text }}>{text.progress}</div>
+            <div style={{ display: "flex", color: p.sub }}>{shortDate(goal.date)}</div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -340,34 +387,56 @@ function TextPiece({ variant, p, u, align, shadow, data }: PieceProps) {
   );
 }
 
+/** The quote's words, styled. Starred words take the accent colour when emphasis is on. */
+function QuoteText({ text, st, size, p, u, align, shadow }: { text: string; st: QuoteStyle; size: number; p: Palette; u: number; align: PieceAlign; shadow?: string }) {
+  const shown = st.upper ? text.toUpperCase() : text;
+  const base: CSSProperties = { fontSize: size * u, fontWeight: st.weight === "bold" ? 600 : 400, lineHeight: st.line, letterSpacing: st.spacing * u, color: p.text, ...sh(shadow) };
+  const words = emphasisWords(shown);
+  if (!st.emphasis || !words.some((word) => word.some((run) => run.strong))) {
+    return <div style={{ display: "flex", textAlign: textAlign(align), ...base }}>{plainQuote(shown)}</div>;
+  }
+  // Mixed colours: satori has no inline spans, so every word is its own box in a wrapping row.
+  return (
+    <div style={{ display: "flex", flexWrap: "wrap", justifyContent: cross(align), columnGap: size * u * 0.27 + st.spacing * u, ...base }}>
+      {words.map((word, i) => (
+        <div key={i} style={{ display: "flex" }}>
+          {word.map((run, j) => (
+            <div key={j} style={{ display: "flex", ...(run.strong ? { color: p.accent } : {}) }}>{run.text}</div>
+          ))}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function QuotePiece({ variant, p, u, align, shadow, data }: PieceProps) {
   const q = data.quote;
-  if (variant === "card") {
-    return (
-      <div style={{ display: "flex", width: 300 * u, padding: `${18 * u}px ${18 * u}px`, borderRadius: 20 * u, backgroundColor: p.card }}>
-        <div style={{ display: "flex", width: 3 * u, borderRadius: 2 * u, backgroundColor: p.accent, marginRight: 12 * u }} />
-        <div style={{ display: "flex", flexDirection: "column", flex: 1 }}>
-          <div style={{ display: "flex", fontSize: 15 * u, color: p.text, lineHeight: 1.4 }}>{q.text}</div>
-          {q.author ? <div style={{ display: "flex", fontSize: 11 * u, color: p.sub, marginTop: 6 * u }}>{`— ${q.author}`}</div> : null}
-        </div>
-      </div>
-    );
-  }
-  if (variant === "minimal") {
-    return (
-      <div style={{ display: "flex", flexDirection: "column", width: 300 * u }}>
-        <div style={{ display: "flex", fontSize: 48 * u, color: p.accent, lineHeight: 0.8, height: 30 * u, ...sh(shadow) }}>“</div>
-        <div style={{ display: "flex", fontSize: 19 * u, color: p.text, lineHeight: 1.35, ...sh(shadow) }}>{q.text}</div>
-      </div>
-    );
-  }
-  return (
-    <Stack align={align} style={{ width: 300 * u }}>
-      <div style={{ display: "flex", fontSize: 17 * u, color: p.text, lineHeight: 1.4, textAlign: textAlign(align), ...sh(shadow) }}>{q.text}</div>
-      {q.author ? (
-        <div style={{ display: "flex", fontSize: 10 * u, letterSpacing: 2.2 * u, color: p.sub, marginTop: 10 * u, ...sh(shadow) }}>{q.author.toUpperCase()}</div>
+  const st = data.quoteStyle;
+  const card = variant === "card";
+  const minimal = variant === "minimal";
+  const showAuthor = Boolean(q.author) && (st.author === "on" || (st.author === "auto" && !minimal));
+  const showMark = st.mark === "on" || (st.mark === "auto" && minimal);
+  // Text on a card needs no shadow.
+  const shade = card ? undefined : shadow;
+  const body = (
+    <Stack align={align} style={card ? { flex: 1 } : { width: st.width * u }}>
+      {showMark ? <div style={{ display: "flex", fontSize: 48 * u, color: p.accent, lineHeight: 0.8, height: 30 * u, ...sh(shade) }}>“</div> : null}
+      <QuoteText text={q.text} st={st} size={card ? 15 : minimal ? 19 : 17} p={p} u={u} align={align} shadow={shade} />
+      {showAuthor ? (
+        card || minimal ? (
+          <div style={{ display: "flex", fontSize: 11 * u, color: p.sub, marginTop: 6 * u, ...sh(shade) }}>{`— ${q.author}`}</div>
+        ) : (
+          <div style={{ display: "flex", fontSize: 10 * u, letterSpacing: 2.2 * u, color: p.sub, marginTop: 10 * u, ...sh(shade) }}>{q.author.toUpperCase()}</div>
+        )
       ) : null}
     </Stack>
+  );
+  if (!card) return body;
+  return (
+    <div style={{ display: "flex", width: st.width * u, padding: `${18 * u}px ${18 * u}px`, borderRadius: 20 * u, backgroundColor: p.card }}>
+      <div style={{ display: "flex", width: 3 * u, borderRadius: 2 * u, backgroundColor: p.accent, marginRight: 12 * u }} />
+      {body}
+    </div>
   );
 }
 
@@ -386,7 +455,9 @@ export function WidgetBody({ id, ...props }: PieceProps & { id: WidgetId }) {
     case "today":
       return <Today {...props} />;
     case "countdown":
-      return <CountdownPiece {...props} />;
+    case "goal2":
+    case "goal3":
+      return <GoalPiece {...props} index={goalIndex(id)} />;
     case "text":
       return <TextPiece {...props} />;
     case "quote":

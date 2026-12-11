@@ -41,6 +41,8 @@ export const WIDGET_IDS = [
   "daysWeek",
   "today",
   "countdown",
+  "goal2",
+  "goal3",
   "text",
   "quote",
 ] as const;
@@ -97,14 +99,14 @@ export type GlassLayer = {
 };
 
 export const ISLAND_EDGES = ["right", "left", "top", "bottom"] as const;
-export const ISLAND_LABELS = ["pct", "days", "icon"] as const;
+export const ISLAND_LABELS = ["auto", "pct", "days", "icon"] as const;
 export const ISLAND_STYLES = ["black", "glass", "light"] as const;
 export type IslandEdge = (typeof ISLAND_EDGES)[number];
 export type IslandLabel = (typeof ISLAND_LABELS)[number];
 export type IslandStyle = (typeof ISLAND_STYLES)[number];
 
 /** Pieces that can show as a ring or meter in the island bar. */
-export const ISLAND_ITEM_IDS = ["daysLife", "gridLife", "daysYear", "gridYear", "daysWeek"] as const;
+export const ISLAND_ITEM_IDS = ["daysLife", "gridLife", "daysYear", "gridYear", "daysWeek", "countdown", "goal2", "goal3"] as const;
 export type IslandItemId = (typeof ISLAND_ITEM_IDS)[number];
 
 /** The island bar: one bar on a screen edge with its own list of rings and meters. */
@@ -148,7 +150,74 @@ export const MAX_AUTHOR_CHARS = 40;
 export const MAX_TEXT_CHARS = 60;
 export const MAX_COUNTDOWN_LABEL = 40;
 
-export type Countdown = { label: string; /** YYYY-MM-DD, or "" when unset. */ date: string };
+/**
+ * A goal: a named end date, with an optional start date that turns the countdown into progress.
+ * Without `start` it is a plain countdown (and counts up after the date).
+ */
+export type Goal = {
+  label: string;
+  /** YYYY-MM-DD, or "" for no start date. */
+  start: string;
+  /** The end date, YYYY-MM-DD, or "" when the goal is unset. */
+  date: string;
+  unit: GoalUnit;
+  /** `#rrggbb`, or "" to follow the ring colour settings. */
+  color: string;
+};
+export const GOAL_UNITS = ["days", "weeks"] as const;
+export type GoalUnit = (typeof GOAL_UNITS)[number];
+/** The goal pieces, in slot order: piece `countdown` shows goal 1, `goal2` goal 2, `goal3` goal 3. */
+export const GOAL_PIECES = ["countdown", "goal2", "goal3"] as const;
+export type GoalPieceId = (typeof GOAL_PIECES)[number];
+export const MAX_GOALS = GOAL_PIECES.length;
+export const EMPTY_GOAL: Goal = { label: "", start: "", date: "", unit: "days", color: "" };
+
+/** Slot index of a goal piece, or -1. */
+export function goalIndex(id: string): number {
+  return (GOAL_PIECES as readonly string[]).indexOf(id);
+}
+
+export const RING_SHOWS = ["left", "used"] as const;
+export const RING_COLOR_MODES = ["auto", "accent", "custom"] as const;
+export const RING_ICONS = ["glyph", "number"] as const;
+export type RingShow = (typeof RING_SHOWS)[number];
+export type RingColorMode = (typeof RING_COLOR_MODES)[number];
+export type RingIcon = (typeof RING_ICONS)[number];
+export type RingKind = "life" | "year" | "week" | "goal";
+/** How every ring (island bar, Ring designs, goal bars) is drawn, so ring, number and colour agree. */
+export type RingSettings = {
+  /** The arc and its label show the time left, or the time used. */
+  show: RingShow;
+  /** `auto`: by how much time is left. `accent`: the theme accent. `custom`: `colors`. */
+  color: RingColorMode;
+  /** Island rings carry a small picture, or their number. */
+  icon: RingIcon;
+  /** `#rrggbb` per ring for `color: "custom"`; "" falls back to the classic colour. */
+  colors: Record<RingKind, string>;
+};
+export const DEFAULT_RINGS: RingSettings = { show: "left", color: "auto", icon: "glyph", colors: { life: "", year: "", week: "", goal: "" } };
+
+export const QUOTE_WEIGHTS = ["regular", "bold"] as const;
+export const TRI = ["auto", "on", "off"] as const;
+export type QuoteWeight = (typeof QUOTE_WEIGHTS)[number];
+export type Tri = (typeof TRI)[number];
+/** Text styling of the quote piece. It belongs to the piece, so it stays when the quote changes. */
+export type QuoteStyle = {
+  weight: QuoteWeight;
+  upper: boolean;
+  /** Line width in points of a 393-point screen. */
+  width: number;
+  /** Line height as a multiple of the font size. */
+  line: number;
+  /** Extra letter spacing in points. */
+  spacing: number;
+  /** `auto` keeps each design's own choice. */
+  author: Tri;
+  mark: Tri;
+  /** Words typed between *stars* take the accent colour. */
+  emphasis: boolean;
+};
+export const DEFAULT_QUOTE_STYLE: QuoteStyle = { weight: "regular", upper: false, width: 300, line: 1.4, spacing: 0, author: "auto", mark: "auto", emphasis: true };
 
 export type WallpaperConfig = {
   birthday: string;
@@ -174,7 +243,10 @@ export type WallpaperConfig = {
   glass: GlassLayer;
   island: IslandBar;
   quotes: QuoteSettings;
-  countdown: Countdown;
+  quoteStyle: QuoteStyle;
+  rings: RingSettings;
+  /** Always `MAX_GOALS` slots; an unset slot has no `date`. */
+  goals: Goal[];
   /** The "Your text" piece. */
   text: string;
   widgets: PlacedWidget[];
@@ -270,19 +342,18 @@ export const WIDGET_CATEGORIES: CatalogCategory[] = [
     ],
   },
   {
-    id: "countdown",
-    label: "Countdown",
-    items: [
-      {
-        id: "countdown",
-        label: "Countdown",
-        about: "Days until a date you name (set `countdown.label` and `countdown.date`).",
-        variants: [
-          { id: "card", label: "Card" },
-          { id: "line", label: "Line" },
-        ],
-      },
-    ],
+    id: "goals",
+    label: "Goals",
+    items: GOAL_PIECES.map((id, i) => ({
+      id,
+      label: `Goal ${i + 1}`,
+      about: `Days left until goal ${i + 1} (\`goals[${i}]\`: a name, an end date and an optional start date), with progress when it has a start date.`,
+      variants: [
+        { id: "card", label: "Card" },
+        { id: "ring", label: "Ring" },
+        { id: "line", label: "Line" },
+      ],
+    })),
   },
   {
     id: "text",
@@ -413,7 +484,7 @@ export const DEFAULT_ISLAND: IslandBar = {
   on: true,
   edge: "right",
   pos: 52,
-  label: "pct",
+  label: "auto",
   style: "black",
   noise: 0.2,
   items: [],
@@ -453,7 +524,9 @@ export const DEFAULT_CONFIG: WallpaperConfig = {
   glass: { ...DEFAULT_GLASS },
   island: { ...DEFAULT_ISLAND, items: [] },
   quotes: { ...DEFAULT_QUOTES, list: [] },
-  countdown: { label: "", date: "" },
+  quoteStyle: { ...DEFAULT_QUOTE_STYLE },
+  rings: { ...DEFAULT_RINGS, colors: { ...DEFAULT_RINGS.colors } },
+  goals: GOAL_PIECES.map(() => ({ ...EMPTY_GOAL })),
   text: "",
   widgets: [
     placed("daysLife", { variant: "hero", y: 31, z: 1 }),
@@ -546,6 +619,49 @@ function normalizeQuotes(raw: Partial<QuoteSettings> | undefined): QuoteSettings
   };
 }
 
+function normalizeQuoteStyle(raw: Partial<QuoteStyle> | undefined): QuoteStyle {
+  const d = DEFAULT_QUOTE_STYLE;
+  return {
+    weight: pick(raw?.weight, QUOTE_WEIGHTS, d.weight),
+    upper: Boolean(raw?.upper),
+    width: Math.round(clamp(num(raw?.width, d.width), 160, 360)),
+    line: Math.round(clamp(num(raw?.line, d.line), 1, 2) * 100) / 100,
+    spacing: Math.round(clamp(num(raw?.spacing, d.spacing), -1, 8) * 10) / 10,
+    author: pick(raw?.author, TRI, d.author),
+    mark: pick(raw?.mark, TRI, d.mark),
+    emphasis: raw?.emphasis === undefined ? d.emphasis : Boolean(raw.emphasis),
+  };
+}
+
+function normalizeRings(raw: Partial<RingSettings> | undefined): RingSettings {
+  const colors = (raw?.colors ?? {}) as Partial<Record<RingKind, unknown>>;
+  return {
+    show: pick(raw?.show, RING_SHOWS, DEFAULT_RINGS.show),
+    color: pick(raw?.color, RING_COLOR_MODES, DEFAULT_RINGS.color),
+    icon: pick(raw?.icon, RING_ICONS, DEFAULT_RINGS.icon),
+    colors: { life: hexOrEmpty(colors.life), year: hexOrEmpty(colors.year), week: hexOrEmpty(colors.week), goal: hexOrEmpty(colors.goal) },
+  };
+}
+
+function normalizeGoal(raw: Partial<Goal> | null | undefined): Goal {
+  const date = typeof raw?.date === "string" && isIsoDate(raw.date) ? raw.date : "";
+  const start = typeof raw?.start === "string" && isIsoDate(raw.start) ? raw.start : "";
+  return {
+    label: cleanText(raw?.label, MAX_COUNTDOWN_LABEL),
+    // A start on or after the end is no start at all.
+    start: date && start && start < date ? start : "",
+    date,
+    unit: pick(raw?.unit, GOAL_UNITS, "days"),
+    color: hexOrEmpty(raw?.color),
+  };
+}
+
+/** `legacy`: the single countdown that layouts had before goals; it becomes goal 1. */
+function normalizeGoals(raw: unknown, legacy: unknown): Goal[] {
+  const list = Array.isArray(raw) ? raw : legacy && typeof legacy === "object" ? [legacy] : [];
+  return GOAL_PIECES.map((_, i) => normalizeGoal(list[i] as Partial<Goal> | undefined));
+}
+
 /** Widgets as stored, minus any legacy `island` ones, which the caller moves into the island bar. */
 export function normalizeWidgets(raw: unknown): PlacedWidget[] {
   if (!Array.isArray(raw)) return DEFAULT_CONFIG.widgets.map((w) => ({ ...w }));
@@ -586,7 +702,6 @@ export function normalizeConfig(parsed: Partial<WallpaperConfig> | null | undefi
   // A layout from before themes existed says what it looks like only through `bg`.
   const impliedTheme: ThemeId = isBlobUrl(bg) ? "photo" : (DEMO_BACKGROUNDS.find((d) => d.src === bg)?.theme ?? DEFAULT_CONFIG.theme);
   const legacy = legacyIslandIds(p.widgets);
-  const countdownDate = typeof p.countdown?.date === "string" && isIsoDate(p.countdown.date) ? p.countdown.date : "";
   return {
     birthday: typeof p.birthday === "string" && isBirthday(p.birthday) ? p.birthday : "",
     life: Math.round(clamp(num(p.life, DEFAULT_CONFIG.life), 1, 120)),
@@ -605,7 +720,9 @@ export function normalizeConfig(parsed: Partial<WallpaperConfig> | null | undefi
     glass: normalizeGlass(p.glass),
     island: normalizeIsland(p.island, legacy.filter(isIslandItem), legacy.includes("quote")),
     quotes: normalizeQuotes(p.quotes),
-    countdown: { label: cleanText(p.countdown?.label, MAX_COUNTDOWN_LABEL), date: countdownDate },
+    quoteStyle: normalizeQuoteStyle(p.quoteStyle),
+    rings: normalizeRings(p.rings),
+    goals: normalizeGoals(p.goals, (p as { countdown?: unknown }).countdown),
     text: cleanText(p.text, MAX_TEXT_CHARS),
     widgets: normalizeWidgets(p.widgets),
   };

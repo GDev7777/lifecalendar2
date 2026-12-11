@@ -2,7 +2,7 @@ import type { CSSProperties, ReactNode } from "react";
 import type { PlacedWidget, WallpaperConfig } from "./config";
 import { IslandLayer } from "./island";
 import { NOISE_URI } from "./noise";
-import { pickQuote } from "./quotes";
+import { pickQuote, plainQuote } from "./quotes";
 import { resolvePalette, THEMES, themeGradient, withAlpha } from "./themes";
 import type { LifeStats } from "./time";
 import { WidgetBody, type PieceData } from "./widgets";
@@ -138,7 +138,7 @@ function GlassFilter({ config }: { config: WallpaperConfig }) {
 
 /** What the text-like pieces say today. */
 export function pieceData(config: WallpaperConfig, stats: LifeStats): PieceData {
-  return { quote: pickQuote(config.quotes, stats.currentOngoingDayIndex), countdown: config.countdown, text: config.text };
+  return { quote: pickQuote(config.quotes, stats.currentOngoingDayIndex), quoteStyle: config.quoteStyle, goals: config.goals, rings: config.rings, text: config.text };
 }
 
 /** Soft shadow for text on dark or photo backdrops; none on the light theme, where it only smudges. */
@@ -226,7 +226,7 @@ export function ComposedWallpaper({
         config={config}
         stats={stats}
         mode="png"
-        quote={data.quote.text}
+        quote={plainQuote(data.quote.text)}
         background={showsPhoto(config) ? <Backdrop config={config} /> : undefined}
       />
       {children}

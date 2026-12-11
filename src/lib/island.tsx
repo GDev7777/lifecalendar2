@@ -1,7 +1,7 @@
 import type { CSSProperties, PointerEvent, ReactNode } from "react";
-import type { IslandStyle, WallpaperConfig } from "./config";
+import type { IslandStyle, RingKind, WallpaperConfig } from "./config";
 import {
-  arcPath,
+  arcBetween,
   edgeBarLayout,
   islandItems,
   islandMetrics,
@@ -10,6 +10,7 @@ import {
   type IslandItem,
 } from "./island-geometry";
 import { NOISE_URI } from "./noise";
+import { resolvePalette } from "./themes";
 import type { LifeStats } from "./time";
 
 /**
@@ -30,56 +31,99 @@ const PALETTE: Record<IslandStyle, Palette> = {
 
 const BLUR_PX = 24;
 
-function icon({ kind, c, s, color, frac }: { kind: "life" | "year" | "week"; c: number; s: number; color: string; frac: number }) {
+/** The small picture inside a ring. Plain SVG elements only: satori draws nothing else inside an <svg>. */
+function icon({ kind, c, s, color, weekDay }: { kind: RingKind; c: number; s: number; color: string; weekDay: number }) {
   if (kind === "life") {
-    const w = s * 0.5;
-    const h = s * 0.62;
-    const d = `M ${c - w / 2} ${c - h / 2} L ${c + w / 2} ${c - h / 2} L ${c} ${c} Z M ${c} ${c} L ${c + w / 2} ${c + h / 2} L ${c - w / 2} ${c + h / 2} Z`;
-    return <path d={d} fill={color} />;
-  }
-  if (kind === "year") {
-    const rays = Array.from({ length: 8 }).map((_, i) => {
-      const a = (i * Math.PI) / 4;
-      return <circle key={i} cx={c + Math.cos(a) * s * 0.31} cy={c + Math.sin(a) * s * 0.31} r={s * 0.045} fill={color} />;
-    });
+    // Hourglass: two caps, a faint glass, sand running out above and piling up below.
+    const w = s * 0.46;
+    const h = s * 0.6;
+    const cap = s * 0.07;
+    const neck = s * 0.05;
+    const glass = `M ${c - w / 2} ${c - h / 2} L ${c + w / 2} ${c - h / 2} L ${c + neck} ${c} L ${c + w / 2} ${c + h / 2} L ${c - w / 2} ${c + h / 2} L ${c - neck} ${c} Z`;
+    const top = `M ${c - w * 0.3} ${c - h * 0.2} L ${c + w * 0.3} ${c - h * 0.2} L ${c} ${c} Z`;
+    const pile = `M ${c - w / 2} ${c + h / 2} L ${c + w / 2} ${c + h / 2} L ${c + w * 0.22} ${c + h * 0.24} L ${c - w * 0.22} ${c + h * 0.24} Z`;
     return (
       <g>
-        <circle cx={c} cy={c} r={s * 0.17} fill={color} />
-        {rays}
+        <rect x={c - w / 2 - s * 0.04} y={c - h / 2 - cap} width={w + s * 0.08} height={cap} rx={cap / 2} fill={color} />
+        <rect x={c - w / 2 - s * 0.04} y={c + h / 2} width={w + s * 0.08} height={cap} rx={cap / 2} fill={color} />
+        <path d={glass} fill={color} fillOpacity={0.35} />
+        <path d={top} fill={color} />
+        <path d={pile} fill={color} />
       </g>
     );
   }
-  const used = Math.round(frac * 7);
-  const d = s * 0.12;
-  const gap = s * 0.07;
-  const dots = Array.from({ length: 7 }).map((_, i) => {
-    const row = i < 4 ? 0 : 1;
-    const col = row === 0 ? i : i - 4;
-    const count = row === 0 ? 4 : 3;
-    const rowW = count * d + (count - 1) * gap;
-    const cx = c - rowW / 2 + col * (d + gap) + d / 2;
-    const cy = c + (row === 0 ? -(d + gap) / 2 : (d + gap) / 2);
-    return <circle key={i} cx={cx} cy={cy} r={d / 2} fill={color} fillOpacity={i < used ? 1 : 0.35} />;
-  });
-  return <g>{dots}</g>;
+  if (kind === "year") {
+    // Calendar page: header band, two binder tabs, a small grid of days.
+    const w = s * 0.6;
+    const h = s * 0.56;
+    const x = c - w / 2;
+    const y = c - h / 2 + s * 0.03;
+    const r = s * 0.1;
+    const dot = s * 0.085;
+    const gx = (w - s * 0.16 - dot * 3) / 2;
+    const tab = s * 0.07;
+    return (
+      <g>
+        <rect x={x} y={y} width={w} height={h} rx={r} fill={color} fillOpacity={0.25} />
+        <rect x={x} y={y} width={w} height={h * 0.3} rx={r} fill={color} />
+        <rect x={x} y={y + h * 0.15} width={w} height={h * 0.15} fill={color} />
+        <rect x={x + w * 0.22} y={y - tab} width={tab} height={tab * 2} rx={tab / 2} fill={color} />
+        <rect x={x + w * 0.78 - tab} y={y - tab} width={tab} height={tab * 2} rx={tab / 2} fill={color} />
+        {Array.from({ length: 6 }).map((_, i) => (
+          <rect key={i} x={x + s * 0.08 + (i % 3) * (dot + gx)} y={y + h * 0.42 + Math.floor(i / 3) * (dot + s * 0.07)} width={dot} height={dot} rx={dot * 0.3} fill={color} />
+        ))}
+      </g>
+    );
+  }
+  if (kind === "week") {
+    // Seven day bars, Monday first: today is the tall one, the days still to come are faint.
+    const bw = s * 0.06;
+    const gap = s * 0.035;
+    const total = 7 * bw + 6 * gap;
+    const h = s * 0.5;
+    return (
+      <g>
+        {Array.from({ length: 7 }).map((_, i) => {
+          const bh = i === weekDay ? h : h * 0.62;
+          return <rect key={i} x={c - total / 2 + i * (bw + gap)} y={c + h / 2 - bh} width={bw} height={bh} rx={bw / 2} fill={color} fillOpacity={i <= weekDay ? 1 : 0.35} />;
+        })}
+      </g>
+    );
+  }
+  // Goal: a flag on a pole.
+  const x = c - s * 0.2;
+  const y = c - s * 0.3;
+  const flag = `M ${x + s * 0.07} ${y + s * 0.03} L ${x + s * 0.5} ${y + s * 0.03} L ${x + s * 0.4} ${y + s * 0.17} L ${x + s * 0.5} ${y + s * 0.31} L ${x + s * 0.07} ${y + s * 0.31} Z`;
+  return (
+    <g>
+      <rect x={x} y={y} width={s * 0.07} height={s * 0.62} rx={s * 0.035} fill={color} />
+      <path d={flag} fill={color} />
+    </g>
+  );
 }
 
 function Ring({ item, size, palette }: { item: Extract<IslandItem, { kind: "ring" }>; size: number; palette: Palette }) {
   const stroke = Math.max(2, size * 0.1);
   const r = (size - stroke) / 2;
   const c = size / 2;
-  const arc = arcPath(c, c, r, item.frac);
+  const full = item.to - item.from >= 0.9999;
+  const arc = arcBetween(c, c, r, item.from, item.to);
   return (
-    <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`}>
-      <circle cx={c} cy={c} r={r} fill="none" stroke={palette.track} strokeWidth={stroke} />
-      {item.frac >= 0.9999 ? (
-        <circle cx={c} cy={c} r={r} fill="none" stroke={item.color} strokeWidth={stroke} />
-      ) : arc ? (
-        <path d={arc} fill="none" stroke={item.color} strokeWidth={stroke} strokeLinecap="round" />
+    <div style={{ display: "flex", position: "relative", width: size, height: size, alignItems: "center", justifyContent: "center" }}>
+      <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} style={{ position: "absolute", left: 0, top: 0 }}>
+        <circle cx={c} cy={c} r={r} fill="none" stroke={palette.track} strokeWidth={stroke} />
+        {full ? (
+          <circle cx={c} cy={c} r={r} fill="none" stroke={item.color} strokeWidth={stroke} />
+        ) : arc ? (
+          <path d={arc} fill="none" stroke={item.color} strokeWidth={stroke} strokeLinecap="round" />
+        ) : null}
+        {/* Called, not rendered as <Icon />: satori only draws plain SVG elements inside an <svg>. */}
+        {item.center ? null : icon({ kind: item.icon, c, s: size * 0.62, color: palette.icon, weekDay: item.weekDay })}
+      </svg>
+      {item.center ? (
+        <div style={{ display: "flex", fontSize: size * (item.center.length > 3 ? 0.24 : 0.3), fontWeight: 600, color: palette.label, lineHeight: 1 }}>{item.center}</div>
       ) : null}
-      {/* Called, not rendered as <Icon />: satori only draws plain SVG elements inside an <svg>. */}
-      {icon({ kind: item.icon, c, s: size * 0.62, color: palette.icon, frac: item.frac })}
-    </svg>
+    </div>
   );
 }
 
@@ -325,6 +369,9 @@ function TopPill({ config, items, mode, interactive }: IslandProps & { items: Is
   const height = Math.round(m.depth * 0.82);
   const ring = Math.round(m.ring * 0.85);
   const center = topPillCenter(island.pos);
+  // With many items the pill would run off the screen, so it shrinks to fit.
+  const wide = items.reduce((sum, item) => sum + (item.kind === "ring" ? ring : m.depth * 1.4) + (item.label ? m.pad + item.label.length * m.font * 0.66 : 0), 0) + m.pad * 2 * (items.length + 1);
+  const fit = Math.min(1, (config.width * 0.94) / Math.max(1, wide));
   return (
     <div
       style={{
@@ -351,6 +398,8 @@ function TopPill({ config, items, mode, interactive }: IslandProps & { items: Is
           borderRadius: height / 2,
           overflow: "hidden",
           backgroundColor: palette.fill,
+          flexShrink: 0,
+          ...(fit < 1 ? { transform: `scale(${fit.toFixed(3)})`, transformOrigin: "top center" } : {}),
           ...(mode === "preview" && island.style === "glass"
             ? { backdropFilter: `blur(${BLUR_PX}px)`, WebkitBackdropFilter: `blur(${BLUR_PX}px)` }
             : {}),
@@ -419,7 +468,7 @@ export function IslandLayer(props: IslandProps) {
   const { config, stats } = props;
   const { island } = config;
   if (!island.on) return null;
-  const items = islandItems(island, stats);
+  const items = islandItems(config, stats, resolvePalette(config).accent);
   const quote = island.quote;
   if (!items.length && !quote) return null;
 

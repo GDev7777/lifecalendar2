@@ -189,7 +189,7 @@ export default function Editor({ apiKey, canLogout }: EditorProps) {
   const canvasRef = useRef<HTMLElement>(null);
   const dragRef = useRef<DragState | null>(null);
   const configRef = useRef(config);
-  const historyRef = useRef({ past: [] as WallpaperConfig[], future: [] as WallpaperConfig[], prev: config, timer: 0, skip: false });
+  const historyRef = useRef({ past: [] as WallpaperConfig[], future: [] as WallpaperConfig[], prev: config, timer: 0, skip: false, live: false });
 
   /** "text" drags pieces, "bg" pans the photo, "filter" moves the glass panel. */
   const mode = tab === "backdrop" ? "bg" : tab === "glass" ? "filter" : "text";
@@ -203,7 +203,10 @@ export default function Editor({ apiKey, canLogout }: EditorProps) {
     const h = historyRef.current;
     const prev = h.prev;
     h.prev = config;
-    if (!ready || prev === config) return;
+    // The change that arrives together with `ready` is the saved layout loading, not an edit to undo.
+    const live = h.live;
+    h.live = ready;
+    if (!ready || !live || prev === config) return;
     if (h.skip) {
       h.skip = false;
       return;

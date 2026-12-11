@@ -91,3 +91,41 @@ export function pickQuote(settings: QuotePick, dayIndex: number): Quote {
   const i = settings.show === "shuffle" ? scramble(dayIndex) % n : ((dayIndex % n) + n) % n;
   return pool[i];
 }
+
+export type QuoteRun = { text: string; strong: boolean };
+
+/** Splits a quote on *starred* runs. A star without a partner stays as typed. */
+export function emphasisRuns(text: string): QuoteRun[] {
+  const runs: QuoteRun[] = [];
+  const re = /\*([^*]+)\*/g;
+  let at = 0;
+  for (let m = re.exec(text); m; m = re.exec(text)) {
+    if (m.index > at) runs.push({ text: text.slice(at, m.index), strong: false });
+    runs.push({ text: m[1], strong: true });
+    at = m.index + m[0].length;
+  }
+  if (at < text.length) runs.push({ text: text.slice(at), strong: false });
+  return runs;
+}
+
+/** The quote without its emphasis stars, for places that draw plain text. */
+export function plainQuote(text: string): string {
+  return emphasisRuns(text).map((r) => r.text).join("");
+}
+
+/** Words of a quote, each a list of runs, so "*hard thing*." keeps its full stop attached. */
+export function emphasisWords(text: string): QuoteRun[][] {
+  const words: QuoteRun[][] = [];
+  let word: QuoteRun[] = [];
+  for (const run of emphasisRuns(text)) {
+    for (const part of run.text.split(/(\s+)/)) {
+      if (!part) continue;
+      if (/^\s+$/.test(part)) {
+        if (word.length) words.push(word);
+        word = [];
+      } else word.push({ text: part, strong: run.strong });
+    }
+  }
+  if (word.length) words.push(word);
+  return words;
+}

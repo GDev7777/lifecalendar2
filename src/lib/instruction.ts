@@ -25,6 +25,8 @@ import {
   type PlacedWidget,
   type WallpaperConfig,
   type WidgetId,
+  EMPTY_GOAL,
+  MAX_GOALS,
 } from "./config.ts";
 import { THEMES } from "./themes.ts";
 
@@ -38,7 +40,9 @@ export const PIECE_HEIGHTS: Record<WidgetId, number> = {
   gridYear: 5.5,
   daysWeek: 6,
   today: 8,
-  countdown: 8,
+  countdown: 18,
+  goal2: 18,
+  goal3: 18,
   text: 5,
   quote: 8,
 };
@@ -48,7 +52,7 @@ const isObject = (v: unknown): v is Json => Boolean(v) && typeof v === "object" 
 const lower = (v: unknown) => (typeof v === "string" ? v.trim().toLowerCase() : "");
 
 const WIDGET_ROW_OUT: Record<LockWidgetRow, string> = { none: "none", top: "under-clock", bottom: "bottom" };
-const LABEL_OUT: Record<IslandLabel, string> = { pct: "percent", days: "days", icon: "icon" };
+const LABEL_OUT: Record<IslandLabel, string> = { auto: "auto", pct: "percent", days: "days", icon: "icon" };
 
 function pieceLabel(id: WidgetId): string {
   return WIDGET_CATALOG.find((item) => item.id === id)?.label ?? id;
@@ -83,7 +87,9 @@ export function toInstruction(config: WallpaperConfig): Json {
       opacity: Math.round(w.opacity * 100),
     })),
     quotes: { source: config.quotes.source, show: config.quotes.show, pin: config.quotes.pin, list: config.quotes.list },
-    countdown: config.countdown,
+    quoteStyle: config.quoteStyle,
+    rings: { show: config.rings.show, color: config.rings.color, icon: config.rings.icon, colors: config.rings.colors },
+    goals: config.goals.map((g) => ({ name: g.label, start: g.start || null, end: g.date || null, unit: g.unit, color: g.color || null })),
     text: config.text,
     glass: {
       on: config.glass.on,
@@ -127,6 +133,7 @@ function readWidgetRow(value: unknown, fallback: LockWidgetRow): LockWidgetRow {
 
 function readLabel(value: unknown, fallback: IslandLabel): IslandLabel {
   const v = lower(value);
+  if (v === "auto") return "auto";
   if (v === "percent" || v === "pct" || v === "%") return "pct";
   if (v === "days" || v === "days-left" || v === "days left") return "days";
   if (v === "icon" || v === "icon-only" || v === "none") return "icon";
@@ -257,7 +264,24 @@ export function parseInstruction(text: string, base: WallpaperConfig): ImportRes
 
   // quotes, countdown, text, glass: normalizeConfig validates their contents
   if (isObject(raw.quotes)) next.quotes = { ...next.quotes, ...(raw.quotes as object) } as WallpaperConfig["quotes"];
-  if (isObject(raw.countdown)) next.countdown = { ...next.countdown, ...(raw.countdown as object) } as WallpaperConfig["countdown"];
+  if (isObject(raw.quoteStyle)) next.quoteStyle = { ...next.quoteStyle, ...(raw.quoteStyle as object) } as WallpaperConfig["quoteStyle"];
+  if (isObject(raw.rings)) {
+    const colors = isObject(raw.rings.colors) ? raw.rings.colors : {};
+    next.rings = { ...next.rings, ...(raw.rings as object), colors: { ...next.rings.colors, ...(colors as object) } } as WallpaperConfig["rings"];
+  }
+  // Goals: `name`/`end` in the instruction, `label`/`date` in the config. The old single `countdown` is goal 1.
+  const goalsIn = Array.isArray(raw.goals) ? raw.goals : isObject(raw.countdown) ? [raw.countdown] : null;
+  if (goalsIn) {
+    if (goalsIn.length > MAX_GOALS) notes.push(`Kept the first ${MAX_GOALS} of ${goalsIn.length} goals.`);
+    next.goals = next.goals.map((old, i) => {
+      const g = goalsIn[i];
+      if (!isObject(g)) return Array.isArray(raw.goals) ? { ...EMPTY_GOAL } : old;
+      const start = typeof g.start === "string" ? g.start : "";
+      const date = typeof (g.end ?? g.date) === "string" ? String(g.end ?? g.date) : "";
+      if (start && date && start >= date) notes.push(`Goal ${i + 1} starts on or after its end date; the start date was dropped.`);
+      return { ...EMPTY_GOAL, label: String(g.name ?? g.label ?? ""), start, date, unit: lower(g.unit) === "weeks" ? "weeks" : "days", color: hexOrEmpty(g.color) };
+    });
+  }
   if (typeof raw.text === "string") next.text = raw.text;
   if (isObject(raw.glass)) {
     const g = raw.glass;
@@ -290,7 +314,10 @@ export function summarize(config: WallpaperConfig): string[] {
     lines.push(`Island bar on the ${config.island.edge} edge: ${[...config.island.items.map(pieceLabel), ...(config.island.quote ? ["quote pill"] : [])].join(", ")}`);
   }
   if (config.quotes.list.length) lines.push(`${config.quotes.list.length} ${config.quotes.list.length === 1 ? "quote" : "quotes"} of your own (${config.quotes.source})`);
-  if (config.countdown.date) lines.push(`Countdown to ${config.countdown.label || "your date"} on ${config.countdown.date}`);
+  config.goals.forEach((g, i) => {
+    if (g.date) lines.push(`Goal ${i + 1}: ${g.label || "your goal"}, ${g.start ? `${g.start} to ` : "until "}${g.date}`);
+  });
+  lines.push(`Rings show time ${config.rings.show}, colour ${config.rings.color === "auto" ? "by time left" : config.rings.color === "accent" ? "accent" : "your own"}`);
   if (config.text) lines.push(`Your text: “${config.text}”`);
   return lines;
 }

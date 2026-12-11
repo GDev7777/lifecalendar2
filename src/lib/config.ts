@@ -63,6 +63,28 @@ export type GlassLayer = {
   noise: number;
 };
 
+export const ISLAND_EDGES = ["right", "left", "top", "bottom"] as const;
+export const ISLAND_LABELS = ["pct", "days", "icon"] as const;
+export const ISLAND_STYLES = ["black", "glass", "light"] as const;
+export type IslandEdge = (typeof ISLAND_EDGES)[number];
+export type IslandLabel = (typeof ISLAND_LABELS)[number];
+export type IslandStyle = (typeof ISLAND_STYLES)[number];
+
+/** The island bar: one bar on a screen edge that holds every piece whose variant is `island`. */
+export type IslandBar = {
+  on: boolean;
+  edge: IslandEdge;
+  /** Centre of the bar along its edge, in % of that edge. For `top` it is the pill's horizontal centre. */
+  pos: number;
+  label: IslandLabel;
+  style: IslandStyle;
+  /** Noise over the glass style, 0..1. */
+  noise: number;
+};
+
+/** The variant id that moves a piece into the island bar. Every catalog item has it. */
+export const ISLAND_VARIANT = "island";
+
 export type WallpaperConfig = {
   birthday: string;
   life: number;
@@ -75,6 +97,7 @@ export type WallpaperConfig = {
   bgX: number;
   bgY: number;
   glass: GlassLayer;
+  island: IslandBar;
   widgets: PlacedWidget[];
 };
 
@@ -97,6 +120,7 @@ export const WIDGET_CATEGORIES: CatalogCategory[] = [
           { id: "battery", label: "Battery" },
           { id: "big", label: "Big number" },
           { id: "stacked", label: "Stacked" },
+          { id: ISLAND_VARIANT, label: "Island" },
         ],
       },
       {
@@ -106,6 +130,7 @@ export const WIDGET_CATEGORIES: CatalogCategory[] = [
           { id: "split", label: "Split circles" },
           { id: "dots", label: "Dots" },
           { id: "bars", label: "Bars" },
+          { id: ISLAND_VARIANT, label: "Island" },
         ],
       },
     ],
@@ -121,6 +146,7 @@ export const WIDGET_CATEGORIES: CatalogCategory[] = [
           { id: "sentence", label: "Sentence" },
           { id: "big", label: "Big number" },
           { id: "frac", label: "Fraction" },
+          { id: ISLAND_VARIANT, label: "Island" },
         ],
       },
       {
@@ -130,6 +156,7 @@ export const WIDGET_CATEGORIES: CatalogCategory[] = [
           { id: "dots", label: "Dots" },
           { id: "compact", label: "Compact" },
           { id: "months", label: "Months" },
+          { id: ISLAND_VARIANT, label: "Island" },
         ],
       },
     ],
@@ -145,6 +172,7 @@ export const WIDGET_CATEGORIES: CatalogCategory[] = [
           { id: "sentence", label: "Sentence" },
           { id: "big", label: "Big number" },
           { id: "pills", label: "Day pills" },
+          { id: ISLAND_VARIANT, label: "Island" },
         ],
       },
     ],
@@ -160,6 +188,7 @@ export const WIDGET_CATEGORIES: CatalogCategory[] = [
           { id: "classic", label: "Classic" },
           { id: "card", label: "Card" },
           { id: "italic", label: "Italic" },
+          { id: ISLAND_VARIANT, label: "Island" },
         ],
       },
     ],
@@ -225,6 +254,15 @@ export const DEFAULT_GLASS: GlassLayer = {
   noise: 0.28,
 };
 
+export const DEFAULT_ISLAND: IslandBar = {
+  on: true,
+  edge: "right",
+  pos: 52,
+  label: "pct",
+  style: "black",
+  noise: 0.2,
+};
+
 export function defaultVariant(id: WidgetId): string {
   return WIDGET_CATALOG.find((item) => item.id === id)?.variants[0]?.id ?? "default";
 }
@@ -244,6 +282,7 @@ export const DEFAULT_CONFIG: WallpaperConfig = {
   bgX: 50,
   bgY: 50,
   glass: { ...DEFAULT_GLASS },
+  island: { ...DEFAULT_ISLAND },
   widgets: [
     { id: "daysLife", variant: "battery", x: 8, y: 38, z: 1 },
     { id: "gridLife", variant: "split", x: 20, y: 46, z: 2 },
@@ -299,6 +338,21 @@ function normalizeGlass(raw: Partial<GlassLayer> | undefined): GlassLayer {
   };
 }
 
+function pick<T extends string>(value: unknown, allowed: readonly T[], fallback: T): T {
+  return typeof value === "string" && (allowed as readonly string[]).includes(value) ? (value as T) : fallback;
+}
+
+function normalizeIsland(raw: Partial<IslandBar> | undefined): IslandBar {
+  return {
+    on: raw?.on === undefined ? DEFAULT_ISLAND.on : Boolean(raw.on),
+    edge: pick(raw?.edge, ISLAND_EDGES, DEFAULT_ISLAND.edge),
+    pos: clamp(num(raw?.pos, DEFAULT_ISLAND.pos), 0, 100),
+    label: pick(raw?.label, ISLAND_LABELS, DEFAULT_ISLAND.label),
+    style: pick(raw?.style, ISLAND_STYLES, DEFAULT_ISLAND.style),
+    noise: clamp(num(raw?.noise, DEFAULT_ISLAND.noise), 0, 1),
+  };
+}
+
 export function normalizeWidgets(raw: unknown): PlacedWidget[] {
   if (!Array.isArray(raw)) return DEFAULT_CONFIG.widgets.map((w) => ({ ...w }));
   const seen = new Set<WidgetId>();
@@ -335,6 +389,7 @@ export function normalizeConfig(parsed: Partial<WallpaperConfig> | null | undefi
     bgX: clamp(num(p.bgX, 50), 0, 100),
     bgY: clamp(num(p.bgY, 50), 0, 100),
     glass: normalizeGlass(p.glass),
+    island: normalizeIsland(p.island),
     widgets: normalizeWidgets(p.widgets),
   };
 }
@@ -372,13 +427,21 @@ export function decodeConfig(value: string): WallpaperConfig | null {
 }
 
 /** Stateless wallpaper URL: the whole layout travels in the query string. */
-export function wallpaperUrl(origin: string, config: WallpaperConfig): string {
-  return `${origin}/api/life?c=${encodeConfig(config)}`;
+export function wallpaperUrl(origin: string, config: WallpaperConfig, apiKey?: string | null): string {
+  return `${origin}/api/life?c=${encodeConfig(config)}${keyParam(apiKey)}`;
 }
 
-/** Stable wallpaper URL for a cloud-saved config. Safe to share; it can only render. */
-export function cloudWallpaperUrl(origin: string, id: string): string {
-  return `${origin}/api/life?u=${encodeURIComponent(id)}`;
+/**
+ * Stable wallpaper URL for a cloud-saved config. It can only render, but with SITE_PASSWORD set it carries
+ * the site-wide access key, which renders any wallpaper: share it only with people you trust.
+ */
+export function cloudWallpaperUrl(origin: string, id: string, apiKey?: string | null): string {
+  return `${origin}/api/life?u=${encodeURIComponent(id)}${keyParam(apiKey)}`;
+}
+
+/** `&key=...` when the deployment has a SITE_PASSWORD, else nothing. */
+function keyParam(apiKey?: string | null): string {
+  return apiKey ? `&key=${encodeURIComponent(apiKey)}` : "";
 }
 
 /** Private edit link. Anyone holding it can change the layout. */

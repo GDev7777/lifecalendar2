@@ -56,7 +56,8 @@ All three return `image/png` and are cached by Vercel's CDN until the next local
 ## Deploy your own (free)
 
 1. Fork the repository and import it into Vercel as a Next.js project. The Hobby plan is enough.
-2. Environment variables. Both are optional; the app runs with neither. See `.env.example`.
+2. Environment variables. All are optional; the app runs with none. See `.env.example`.
+   - `SITE_PASSWORD` – locks the site. `/settings` and the cloud APIs need a login (one shared password, remembered for a year by a cookie), and every `/api/life` URL must carry `&key=<access key>`. The editor puts the key into the links it shows and lists it as **Access key**; for an old `?birthday=` Shortcut URL, append `&key=` plus that key. Changing the password logs everyone out and changes the key, so every Shortcut URL needs updating. Without it the site is open, as before. There is no rate limit on login attempts (only a 1 s delay per wrong try), so use a long password.
    - `BLOB_READ_WRITE_TOKEN` – Vercel Blob token. Without it, photo upload, Save to cloud, opening an edit link and `?u=` wallpapers return 501. Stateless and legacy URLs still work with the demo gradients.
    - `UPLOAD_KEY` – a shared secret you make up. Every write (`POST /api/config`, `POST /api/bg`) must send it as the `x-upload-key` header. Without it every cloud save and upload returns 501, even with a Blob token.
 3. Optional: in the Vercel project, Storage, create a Blob store and connect it. Vercel adds `BLOB_READ_WRITE_TOKEN` for you.

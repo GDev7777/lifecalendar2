@@ -1,12 +1,9 @@
-import { DEMO_BACKGROUNDS, type WallpaperConfig } from "./config";
+import { DEMO_BACKGROUNDS, ISLAND_VARIANT, type WallpaperConfig } from "./config";
+import { IslandLayer } from "./island";
+import { NOISE_URI } from "./noise";
 import { theme } from "./theme";
 import type { LifeStats } from "./time";
 import { WidgetBody } from "./widgets";
-
-/** Same tile as public/demo/noise.svg; inlined so satori needs no fetch. */
-const NOISE_SVG =
-  '<svg xmlns="http://www.w3.org/2000/svg" width="160" height="160"><filter id="n"><feTurbulence type="fractalNoise" baseFrequency="0.8" numOctaves="4" stitchTiles="stitch"/></filter><rect width="100%" height="100%" filter="url(#n)"/></svg>';
-const NOISE_URI = `data:image/svg+xml;base64,${btoa(NOISE_SVG)}`;
 
 function isImageBg(bg: string): boolean {
   return /^(https?:|data:)/i.test(bg);
@@ -122,7 +119,8 @@ export function ComposedWallpaper({
   config: WallpaperConfig;
   stats: LifeStats;
 }) {
-  const layers = [...config.widgets].sort((a, b) => a.z - b.z);
+  // Island pieces are drawn inside the island bar, not at their own x/y.
+  const layers = config.widgets.filter((w) => w.variant !== ISLAND_VARIANT).sort((a, b) => a.z - b.z);
 
   return (
     <div
@@ -151,6 +149,12 @@ export function ComposedWallpaper({
           <WidgetBody id={widget.id} variant={widget.variant} stats={stats} />
         </div>
       ))}
+      <IslandLayer
+        config={config}
+        stats={stats}
+        mode="png"
+        background={isImageBg(config.bg) ? <BackgroundLayer config={config} /> : undefined}
+      />
     </div>
   );
 }

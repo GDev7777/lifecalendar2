@@ -2,14 +2,16 @@
 
 import { useRef, useState } from "react";
 import { cloudWallpaperUrl, editUrl, wallpaperUrl, type CloudRef, type WallpaperConfig } from "@/lib/config";
+import { buttonClass, Card, Hint } from "./ui";
 
 type LinkRowProps = {
   label: string;
   value: string;
+  badge?: string;
   helper?: string;
 };
 
-function LinkRow({ label, value, helper }: LinkRowProps) {
+function LinkRow({ label, value, badge, helper }: LinkRowProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [state, setState] = useState<"idle" | "copied" | "manual">("idle");
 
@@ -26,27 +28,35 @@ function LinkRow({ label, value, helper }: LinkRowProps) {
   };
 
   return (
-    <div className="space-y-1">
-      <span className="text-sm text-neutral-300">{label}</span>
-      <div className="flex gap-1">
+    <div>
+      <div className="mb-1.5 flex items-center gap-2">
+        <span className="text-xs font-medium text-neutral-400">{label}</span>
+        {badge ? (
+          <span className="rounded-md bg-orange-500/15 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-orange-300">
+            {badge}
+          </span>
+        ) : null}
+      </div>
+      <div className="flex items-center gap-1 rounded-xl border border-neutral-800 bg-neutral-950 p-1 pl-3">
         <input
           ref={inputRef}
           type="text"
           readOnly
+          aria-label={label}
           value={value}
           onFocus={(e) => e.currentTarget.select()}
-          className="min-w-0 flex-1 rounded-lg border border-neutral-800 bg-neutral-900 px-3 py-2 text-xs text-neutral-300"
+          className="min-w-0 flex-1 bg-transparent py-1.5 font-mono text-xs text-neutral-300 outline-none"
         />
         <button
           type="button"
           onClick={copy}
-          className="shrink-0 rounded-lg bg-orange-500 px-3 py-2 text-sm font-medium text-black"
+          className={buttonClass(state === "copied" ? "secondary" : "primary", "shrink-0 rounded-lg px-3 py-1.5 text-xs")}
         >
-          {state === "copied" ? "Copied" : "Copy"}
+          {state === "copied" ? "Copied ✓" : "Copy"}
         </button>
       </div>
-      {state === "manual" ? <p className="text-xs text-amber-400">Select and copy manually</p> : null}
-      {helper ? <p className="text-xs text-neutral-500">{helper}</p> : null}
+      {state === "manual" ? <p className="mt-1 text-xs text-amber-400">Select and copy manually</p> : null}
+      {helper ? <Hint className="mt-1.5">{helper}</Hint> : null}
     </div>
   );
 }
@@ -64,57 +74,84 @@ type LinksPanelProps = {
   config: WallpaperConfig;
   cloud: CloudRef | null;
   canShare: boolean;
+  apiKey: string | null;
 };
 
-export default function LinksPanel({ origin, config, cloud, canShare }: LinksPanelProps) {
+export default function LinksPanel({ origin, config, cloud, canShare, apiKey }: LinksPanelProps) {
+  const [stepsOpen, setStepsOpen] = useState(true);
+
   if (!canShare || !origin) {
-    return <p className="text-xs text-neutral-500">Set your birthday to get a wallpaper link for your Shortcut.</p>;
+    return (
+      <Card title="Links">
+        <Hint>Set your birthday to get a wallpaper link for your Shortcut.</Hint>
+      </Card>
+    );
   }
 
-  const statelessLink = wallpaperUrl(origin, config);
+  const statelessLink = wallpaperUrl(origin, config, apiKey);
 
   return (
-    <div className="space-y-4">
-      <p className="text-sm font-medium text-neutral-200">Links</p>
+    <>
+      <Card title="Links">
+        <div className="space-y-4">
+          {cloud ? (
+            <>
+              <LinkRow label="Wallpaper link" badge="SHORTCUT" value={cloudWallpaperUrl(origin, cloud.id, apiKey)} />
+              <LinkRow
+                label="Edit link"
+                badge="PRIVATE"
+                value={editUrl(origin, cloud)}
+                helper="Paste the wallpaper link into your Shortcut once. Edit here anytime; the phone picks it up next morning."
+              />
+            </>
+          ) : null}
 
-      {cloud ? (
-        <div className="space-y-3">
-          <LinkRow label="Wallpaper link" value={cloudWallpaperUrl(origin, cloud.id)} />
-          <LinkRow label="Edit link (private)" value={editUrl(origin, cloud)} />
-          <p className="text-xs text-neutral-500">
-            Paste the wallpaper link into your Shortcut once. Edit here anytime; the phone picks it up next morning.
+          {apiKey ? (
+            <LinkRow
+              label="Access key"
+              value={apiKey}
+              helper='Already in the links here. For an older ?birthday= link, add "&key=" plus this key to the end.'
+            />
+          ) : null}
+
+          <LinkRow
+            label="Stateless link"
+            value={statelessLink}
+            helper="Works without cloud. Changes need re-pasting into the Shortcut."
+          />
+
+          <p className="rounded-xl border border-amber-900/60 bg-amber-950/30 px-3 py-2.5 text-xs leading-relaxed text-amber-300/90">
+            These links contain your birthday{apiKey ? " and this site's access key" : ""}. Share the wallpaper link only
+            with people you trust.
           </p>
+
+          <a href={statelessLink} target="_blank" rel="noreferrer" className={buttonClass("secondary", "w-full")}>
+            Open PNG in a new tab <span aria-hidden>↗</span>
+          </a>
         </div>
-      ) : null}
+      </Card>
 
-      <LinkRow
-        label="Stateless link"
-        value={statelessLink}
-        helper="Works without cloud. Changes need re-pasting into the Shortcut."
-      />
-
-      <p className="text-xs text-neutral-500">
-        These links contain your birthday. Share the wallpaper link only with people you trust.
-      </p>
-
-      <a
-        href={statelessLink}
-        target="_blank"
-        rel="noreferrer"
-        className="block text-center text-sm text-neutral-400 underline-offset-2 hover:text-white hover:underline"
+      <details
+        open={stepsOpen}
+        onToggle={(e) => setStepsOpen(e.currentTarget.open)}
+        className="group rounded-2xl border border-neutral-800 bg-neutral-900/70 p-4"
       >
-        Open PNG in a new tab
-      </a>
-
-      <details className="rounded-lg border border-neutral-800 p-3 text-sm">
-        <summary className="cursor-pointer text-neutral-200">Set up the iOS Shortcut</summary>
-        <ol className="mt-2 list-decimal space-y-1.5 pl-5 text-xs text-neutral-300">
-          {SHORTCUT_STEPS.map((step) => (
-            <li key={step}>{step}</li>
+        <summary className="flex cursor-pointer list-none items-center justify-between text-sm font-semibold text-neutral-100">
+          Set up the iOS Shortcut
+          <span aria-hidden className="text-neutral-500 transition group-open:rotate-180">⌄</span>
+        </summary>
+        <ol className="mt-4 space-y-3">
+          {SHORTCUT_STEPS.map((step, i) => (
+            <li key={step} className="flex gap-3 text-xs leading-relaxed text-neutral-300">
+              <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-neutral-700 bg-neutral-900 text-[11px] font-semibold text-orange-300">
+                {i + 1}
+              </span>
+              <span>{step}</span>
+            </li>
           ))}
         </ol>
-        <p className="mt-2 text-xs text-neutral-500">Verified on iOS 17/18. Apple renames these actions between versions.</p>
+        <Hint className="mt-3">Verified on iOS 17/18. Apple renames these actions between versions.</Hint>
       </details>
-    </div>
+    </>
   );
 }

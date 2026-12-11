@@ -2,6 +2,7 @@ import { get } from "@vercel/blob";
 import { ImageResponse } from "@vercel/og";
 import type { NextRequest } from "next/server";
 import type { ReactElement } from "react";
+import { isApiKeyValid } from "@/lib/access";
 import { ComposedWallpaper } from "@/lib/compose";
 import {
   DEFAULT_CONFIG,
@@ -83,6 +84,12 @@ async function loadCloudConfig(id: string): Promise<WallpaperConfig | null> {
 export async function GET(req: NextRequest) {
   try {
     const { searchParams } = new URL(req.url);
+
+    // Only the `key=` parameter, never the login cookie: the response is CDN-cached by URL, so a
+    // cookie-authorised render would be served to anyone requesting the same URL without the key.
+    if (!(await isApiKeyValid(searchParams.get("key")))) {
+      return text('Missing or wrong "key" parameter', 401, { "cache-control": "no-store" });
+    }
 
     const id = searchParams.get("u");
     if (id !== null) {
